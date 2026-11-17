@@ -17,9 +17,14 @@
 
   <!-- ============ 列表 ============ -->
   <main v-if="view === 'list'" class="page">
+    <div class="tabs">
+      <button :class="{on: listTab === 'all'}" @click="setTab('all')">全部记录</button>
+      <button :class="{on: listTab === 'notice'}" @click="setTab('notice')">通知单清单</button>
+      <button :class="{on: listTab === 'plan'}" @click="setTab('plan')">专项计划清单</button>
+    </div>
     <div class="toolbar">
       <input class="search" v-model="filters.q" placeholder="搜索编号、名称、产品、元素、部门…" @keyup.enter="load">
-      <select v-model="filters.doc_type" @change="load">
+      <select v-if="listTab === 'all'" v-model="filters.doc_type" @change="load">
         <option value="">全部类型</option>
         <option value="notice">通知单</option>
         <option value="plan">专项计划</option>
@@ -27,12 +32,31 @@
       <label class="range">日期 <input type="date" v-model="filters.date_from" @change="load">
         至 <input type="date" v-model="filters.date_to" @change="load"></label>
       <button @click="load">查询</button>
-      <a class="btn" :href="exportUrl">导出 Excel</a>
+      <a class="btn" :href="exportUrl">{{ listTab === 'all' ? '导出 Excel' : '导出' + typeName(listTab) + '清单' }}</a>
       <span class="spacer"></span>
       <button class="primary" @click="newDoc">＋ 新建录入</button>
     </div>
 
-    <table class="list">
+    <template v-if="listTab !== 'all'">
+      <p class="hint">试验时间取负责部门为“造型车间”的时间；需跟踪项取“清理”“检验”环节（通知单取清理车间、质保室/质量室负责的事项）。如需调整，请编辑对应单据的{{ listTab === 'plan' ? '工作计划' : '具体要求' }}。</p>
+      <table class="list ledger">
+        <thead><tr><th>序号</th><th>编号</th><th>名称</th><th>产品件号</th><th>{{ listTab === 'plan' ? '试验目的' : '通知目的' }}</th><th>试验时间</th><th>需跟踪项</th></tr></thead>
+        <tbody>
+          <tr v-for="(r, i) in ledgerRows" :key="r.id" @click="openDoc(r.id)">
+            <td>{{ i + 1 }}</td>
+            <td class="mono nowrap">{{ r.doc_no }}</td>
+            <td>{{ r.title }}</td>
+            <td>{{ r.product }}</td>
+            <td>{{ r.purpose }}</td>
+            <td class="mono nowrap">{{ r.trial_date || '—' }}</td>
+            <td class="pre">{{ r.tracking || '—' }}</td>
+          </tr>
+          <tr v-if="!ledgerRows.length"><td colspan="7" class="empty">暂无{{ typeName(listTab) }}</td></tr>
+        </tbody>
+      </table>
+    </template>
+
+    <table v-else class="list">
       <thead><tr><th>类型</th><th>编号</th><th>名称</th><th>日期</th><th>产品/件号</th><th>摘要</th><th>原件</th><th></th></tr></thead>
       <tbody>
         <tr v-for="d in docs" :key="d.id" @click="openDoc(d.id)">

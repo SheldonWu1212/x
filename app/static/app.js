@@ -45,6 +45,8 @@ createApp({
       view: 'list',
       status: { recognition: false },
       docs: [],
+      listTab: 'all',
+      ledgerRows: [],
       filters: { q: '', doc_type: '', date_from: '', date_to: '' },
       // 编辑
       editingId: null,
@@ -102,12 +104,15 @@ createApp({
   computed: {
     currentFile() { return this.files[this.activeFile] || null; },
     exportUrl() {
-      const p = new URLSearchParams(Object.entries(this.filters).filter(([, v]) => v));
-      return '/api/export?' + p.toString();
+      const p = this.queryParams();
+      if (this.listTab === 'all') return '/api/export?' + p;
+      p.set('doc_type', this.listTab);
+      return '/api/ledger/export?' + p;
     },
   },
   async mounted() {
     try { this.status = await api('/api/status'); } catch (e) { /* 忽略 */ }
+    try { const t = localStorage.getItem('listTab'); if (['all', 'notice', 'plan'].includes(t)) this.listTab = t; } catch (e) { /* 忽略 */ }
     window.addEventListener('hashchange', this.route);
     window.addEventListener('beforeunload', e => {
       if (this.view === 'edit' && this.dirty()) { e.preventDefault(); e.returnValue = ''; }
@@ -144,9 +149,22 @@ createApp({
     viewDoc(id) { if (this.confirmLeave()) { this._snapshot = null; location.hash = 'view/' + id; } },
 
     // ---------- 列表 ----------
+    queryParams() {
+      const f = { ...this.filters };
+      if (this.listTab !== 'all') delete f.doc_type;
+      return new URLSearchParams(Object.entries(f).filter(([, v]) => v));
+    },
+    setTab(tab) {
+      this.listTab = tab;
+      try { localStorage.setItem('listTab', tab); } catch (e) { /* 忽略 */ }
+      this.load();
+    },
     async load() {
-      const p = new URLSearchParams(Object.entries(this.filters).filter(([, v]) => v));
-      try { this.docs = await api('/api/documents?' + p); } catch (e) { this.notify('加载失败：' + e.message); }
+      const p = this.queryParams();
+      try {
+        if (this.listTab === 'all') this.docs = await api('/api/documents?' + p);
+        else { p.set('doc_type', this.listTab); this.ledgerRows = await api('/api/ledger?' + p); }
+      } catch (e) { this.notify('加载失败：' + e.message); }
     },
     async removeDoc(d) {
       if (!confirm(`确定删除“${d.title || d.doc_no}”？原件附件也会一并删除。`)) return;

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db
+from . import db, ledger
 from .extract import MODEL, RecognitionError, UploadedFile, api_configured, recognize
 from .schema import DOC_TYPES, empty_document, normalize
 
@@ -207,6 +207,53 @@ def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
     wb.save(buf)
     buf.seek(0)
     filename = f"通知单与专项计划_{datetime.now():%Y%m%d}.xlsx"
+    return StreamingResponse(
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
+
+
+@app.get("/api/ledger")
+def get_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", date_to: str = ""):
+    if doc_type not in DOC_TYPES:
+        raise HTTPException(400, "类型错误")
+    return ledger.rows(db.search(q, doc_type, date_from, date_to))
+
+
+@app.get("/api/ledger/export")
+def export_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", date_to: str = ""):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    rows = get_ledger(doc_type, q, date_from, date_to)
+    name = f"{DOC_TYPES[doc_type]}清单"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = name
+    headers = ["序号"] + [label for _, label in ledger.COLUMNS]
+    widths = [6, 14, 28, 14, 40, 24, 60]
+    ws.append([name])
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    ws["A1"].font = Font(bold=True, size=14)
+    ws["A1"].alignment = Alignment(horizontal="center")
+    ws.append(headers)
+    for i, r in enumerate(rows, 1):
+        ws.append([i] + [r[key] for key, _ in ledger.COLUMNS])
+    thin = Side(style="thin", color="999999")
+    for row_cells in ws.iter_rows(min_row=2):
+        for c in row_cells:
+            c.border = Border(left=thin, right=thin, top=thin, bottom=thin)
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    for c in ws[2]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill("solid", fgColor="DDE6F0")
+    for i, w in enumerate(widths):
+        ws.column_dimensions[chr(65 + i)].width = w
+    ws.freeze_panes = "A3"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"{name}_{datetime.now():%Y%m%d}.xlsx"
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})

@@ -88,3 +88,32 @@ def test_docx_and_xlsx_extraction():
 
 def test_manual_entry_requires_title_or_no():
     assert client.post("/api/documents", json={"data": empty_document("plan")}).status_code == 400
+
+
+def test_ledger_trial_date_and_tracking():
+    from app import ledger
+    step = lambda seq, phase, content, dept, s, e: {"seq": seq, "phase": phase, "content": content,
+                                                    "dept": dept, "start": s, "end": e, "note": ""}
+    plan = empty_document("plan") | {"doc_no": "20261104", "title": "P05缸盖平浇方案调试", "steps": [
+        step("1", "制芯", "盖底板砂芯不放冷铁。", "砂芯车间", "2026-11-11", "2026-11-11"),
+        step("4", "造型-下芯-浇注", "浇注参数按重量200kg", "造型车间", "2026-11-11", "2026-11-12"),
+        step("5", "清理", "送2件至解剖，优先用废品。", "清理车间", "2026-11-18", "2026-11-18"),
+        step("7", "检验", "出全套性能检验报告。", "质保室", "2026-11-18", "2026-11-18")]}
+    r = ledger.row({"id": 1, "data": plan})
+    assert r["trial_date"] == "2026-11-11 ~ 2026-11-12"
+    assert r["tracking"].splitlines() == ["清理：送2件至解剖，优先用废品。（清理车间，2026-11-18）",
+                                          "检验：出全套性能检验报告。（质保室，2026-11-18）"]
+
+    notice = empty_document("notice") | {"steps": [
+        step("1", "", "按上述要求控制加料，记录炉次号", "造型车间", "2026-11-10", ""),
+        step("2", "", "本体、试棒进行检测。", "质量室", "", "")]}
+    r = ledger.row({"id": 2, "data": notice})
+    assert r["trial_date"] == "2026-11-10"
+    assert r["tracking"] == "质量室：本体、试棒进行检测。"
+
+    rec = client.post("/api/documents", json={"data": plan | {"product": "P05"}}).json()
+    rows = client.get("/api/ledger", params={"doc_type": "plan"}).json()
+    assert rows[0]["product"] == "P05" and rows[0]["trial_date"]
+    x = client.get("/api/ledger/export", params={"doc_type": "plan"})
+    assert x.status_code == 200 and x.content[:2] == b"PK"
+    client.delete(f"/api/documents/{rec['id']}")
