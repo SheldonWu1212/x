@@ -1,0 +1,264 @@
+const { createApp } = Vue;
+
+const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
+const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, opts);
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch (e) { /* 非 JSON */ }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+const RowTable = {
+  template: '#row-table',
+  props: { rows: Array, cols: Array },
+  methods: {
+    blank() { return Object.fromEntries(this.cols.map(c => [c.key, ''])); },
+    insert(i) {
+      const row = this.blank();
+      // 新行沿用上一行的序号/阶段/部门，便于连续录入同一计划内容
+      const prev = this.rows[i - 1];
+      if (prev) for (const k of ['seq', 'phase', 'product', 'dept', 'start', 'end', 'quantity']) {
+        if (k in row && prev[k]) row[k] = prev[k];
+      }
+      this.rows.splice(i, 0, row);
+    },
+    move(i, d) {
+      const j = i + d;
+      if (j < 0 || j >= this.rows.length) return;
+      const [r] = this.rows.splice(i, 1);
+      this.rows.splice(j, 0, r);
+    },
+    autosize(e) { const t = e.target || e; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; },
+    autosizeRef(el) { if (el) requestAnimationFrame(() => this.autosize(el)); },
+  },
+};
+
+createApp({
+  components: { RowTable },
+  data() {
+    return {
+      view: 'list',
+      status: { recognition: false },
+      docs: [],
+      filters: { q: '', doc_type: '', date_from: '', date_to: '' },
+      // 编辑
+      editingId: null,
+      doc: null,
+      files: [],
+      activeFile: 0,
+      zoom: false,
+      dragOver: false,
+      recognizing: false,
+      pending: [],
+      recogType: 'auto',
+      recogOverwrite: true,
+      duplicates: [],
+      message: null,
+      saving: false,
+      printDoc: null,
+      toast: '',
+      cols: {
+        changes: [
+          { key: 'product', label: '产品系列', w: '18%' },
+          { key: 'parameter', label: '变更项', w: '12%' },
+          { key: 'before', label: '变更前', w: '20%' },
+          { key: 'after', label: '变更后', w: '20%' },
+          { key: 'quantity', label: '数量/范围' },
+        ],
+        noticeSteps: [
+          { key: 'seq', label: '序号', w: '7%' },
+          { key: 'content', label: '过程内容', w: '48%' },
+          { key: 'dept', label: '负责部门', w: '15%' },
+          { key: 'start', label: '时间节点', w: '15%' },
+          { key: 'note', label: '说明' },
+        ],
+        planSteps: [
+          { key: 'seq', label: '序号', w: '6%' },
+          { key: 'phase', label: '计划内容', w: '12%' },
+          { key: 'content', label: '具体开展工作', w: '38%' },
+          { key: 'dept', label: '责任人', w: '10%' },
+          { key: 'start', label: '开始', w: '11%' },
+          { key: 'end', label: '完成', w: '11%' },
+          { key: 'note', label: '说明' },
+        ],
+        risks: [
+          { key: 'category', label: '分类', w: '15%' },
+          { key: 'change', label: '有无新增变化点', w: '30%' },
+          { key: 'severity', label: '严重程度', w: '12%' },
+          { key: 'measure', label: '临时预防措施' },
+        ],
+        signoffs: [
+          { key: 'dept', label: '部门', w: '40%' },
+          { key: 'person', label: '签字人' },
+        ],
+      },
+    };
+  },
+  computed: {
+    currentFile() { return this.files[this.activeFile] || null; },
+    exportUrl() {
+      const p = new URLSearchParams(Object.entries(this.filters).filter(([, v]) => v));
+      return '/api/export?' + p.toString();
+    },
+  },
+  async mounted() {
+    try { this.status = await api('/api/status'); } catch (e) { /* 忽略 */ }
+    window.addEventListener('hashchange', this.route);
+    window.addEventListener('beforeunload', e => {
+      if (this.view === 'edit' && this.dirty()) { e.preventDefault(); e.returnValue = ''; }
+    });
+    this.route();
+  },
+  methods: {
+    typeName(t) { return TYPE_NAMES[t] || t; },
+    notify(text) { this.toast = text; clearTimeout(this._t); this._t = setTimeout(() => (this.toast = ''), 2500); },
+    summary(d) {
+      if (d.changes.length) return d.changes.map(c => `${c.parameter} ${c.before || '—'}→${c.after}`).join('；');
+      return d.purpose || d.steps.map(s => s.phase || s.content).filter(Boolean).slice(0, 4).join('、');
+    },
+    isImage(f) { return IMAGE_RE.test(f.name) || IMAGE_RE.test(f.id); },
+    isPdf(f) { return /\.pdf$/i.test(f.id); },
+    fileUrl(f, download) {
+      return `/api/files/${f.id}` + (download ? `?download=1&name=${encodeURIComponent(f.name)}` : '');
+    },
+
+    // ---------- 路由 ----------
+    async route() {
+      const h = location.hash.slice(1);
+      let m;
+      if ((m = h.match(/^edit\/(\d+)$/))) return this.loadEdit(+m[1]);
+      if ((m = h.match(/^view\/(\d+)$/))) return this.loadPrint(+m[1]);
+      if (h === 'new') return this.startNew();
+      this.view = 'list';
+      this.load();
+    },
+    confirmLeave() { return !(this.view === 'edit' && this.dirty()) || confirm('当前录入内容尚未保存，确定离开？'); },
+    goList() { if (this.confirmLeave()) { this._snapshot = null; location.hash = ''; } },
+    newDoc() { location.hash = 'new'; },
+    openDoc(id) { if (this.view !== 'edit' || this.confirmLeave()) { this._snapshot = null; location.hash = 'edit/' + id; } },
+    viewDoc(id) { if (this.confirmLeave()) { this._snapshot = null; location.hash = 'view/' + id; } },
+
+    // ---------- 列表 ----------
+    async load() {
+      const p = new URLSearchParams(Object.entries(this.filters).filter(([, v]) => v));
+      try { this.docs = await api('/api/documents?' + p); } catch (e) { this.notify('加载失败：' + e.message); }
+    },
+    async removeDoc(d) {
+      if (!confirm(`确定删除“${d.title || d.doc_no}”？原件附件也会一并删除。`)) return;
+      await api('/api/documents/' + d.id, { method: 'DELETE' });
+      this.notify('已删除');
+      this.load();
+    },
+
+    // ---------- 编辑 ----------
+    resetEditor() {
+      this.files = []; this.activeFile = 0; this.duplicates = []; this.message = null; this.zoom = false;
+    },
+    async startNew() {
+      this.resetEditor();
+      this.editingId = null;
+      this.doc = await api('/api/template?doc_type=notice');
+      this.recogOverwrite = true;
+      this.snapshot();
+      this.view = 'edit';
+    },
+    async loadEdit(id) {
+      this.resetEditor();
+      try {
+        const rec = await api('/api/documents/' + id);
+        this.editingId = id;
+        this.doc = rec.data;
+        this.files = rec.files;
+        this.recogOverwrite = false;
+        this.snapshot();
+        this.view = 'edit';
+      } catch (e) { this.notify(e.message); location.hash = ''; }
+    },
+    async loadPrint(id) {
+      try { this.printDoc = await api('/api/documents/' + id); this.view = 'print'; }
+      catch (e) { this.notify(e.message); location.hash = ''; }
+    },
+    snapshot() { this._snapshot = JSON.stringify([this.doc, this.files]); },
+    dirty() { return this._snapshot && this._snapshot !== JSON.stringify([this.doc, this.files]); },
+
+    onPick(e) { this.handleFiles([...e.target.files]); e.target.value = ''; },
+    onDrop(e) { this.dragOver = false; this.handleFiles([...e.dataTransfer.files]); },
+    onPaste(e) {
+      const items = [...(e.clipboardData?.files || [])];
+      if (items.length) this.handleFiles(items.map((f, i) =>
+        new File([f], f.name && f.name !== 'image.png' ? f.name : `粘贴图片_${Date.now()}_${i}.png`, { type: f.type })));
+    },
+    async handleFiles(list) {
+      if (!list.length || this.recognizing) return;
+      const fd = new FormData();
+      list.forEach(f => fd.append('files', f));
+      this.message = null;
+
+      if (!this.status.recognition) {
+        const saved = await api('/api/files', { method: 'POST', body: fd });
+        this.files.push(...saved);
+        this.activeFile = this.files.length - saved.length;
+        return;
+      }
+
+      fd.append('doc_type', this.recogType);
+      this.recognizing = true;
+      this.pending = list;
+      try {
+        const res = await api('/api/recognize', { method: 'POST', body: fd });
+        this.files.push(...res.files);
+        this.activeFile = this.files.length - res.files.length;
+        if (res.error) {
+          this.message = { kind: 'error', text: '识别失败：' + res.error + '。原件已附上，可对照手工录入。' };
+          return;
+        }
+        this.mergeResult(res.data);
+        this.duplicates = res.duplicates.filter(d => d.id !== this.editingId);
+        this.message = { kind: 'ok', text: '识别完成，请对照左侧原件逐项核对后保存。' };
+      } catch (e) {
+        this.message = { kind: 'error', text: '识别失败：' + e.message };
+      } finally {
+        this.recognizing = false;
+        this.pending = [];
+      }
+    },
+    mergeResult(data) {
+      if (this.recogOverwrite) { this.doc = data; return; }
+      // 只填充当前为空的字段，避免覆盖已人工修改的内容
+      for (const [k, v] of Object.entries(data)) {
+        const cur = this.doc[k];
+        if (Array.isArray(cur)) { if (!cur.length) this.doc[k] = v; else if (k === 'uncertain') cur.push(...v); }
+        else if (!cur && v) this.doc[k] = v;
+      }
+    },
+    async checkNo() {
+      if (!this.doc.doc_no) { this.duplicates = []; return; }
+      const p = new URLSearchParams({ doc_no: this.doc.doc_no });
+      if (this.editingId) p.set('exclude_id', this.editingId);
+      this.duplicates = await api('/api/check-no?' + p);
+    },
+    async save() {
+      if (!this.doc.doc_no.trim() && !this.doc.title.trim()) { this.message = { kind: 'error', text: '编号和名称至少填写一项' }; return; }
+      if (this.doc.uncertain.length && !confirm(`还有 ${this.doc.uncertain.length} 项识别不确定的内容未核对，确定保存？`)) return;
+      this.saving = true;
+      try {
+        const body = JSON.stringify({ data: this.doc, files: this.files });
+        const opts = { method: this.editingId ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body };
+        const rec = await api(this.editingId ? '/api/documents/' + this.editingId : '/api/documents', opts);
+        this.doc = rec.data;
+        this.files = rec.files;
+        this.snapshot();
+        this.notify('已保存');
+        if (!this.editingId) { this.editingId = rec.id; history.replaceState(null, '', '#edit/' + rec.id); }
+        this.message = null;
+      } catch (e) {
+        this.message = { kind: 'error', text: '保存失败：' + e.message };
+      } finally { this.saving = false; }
+    },
+  },
+}).mount('#app');

@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>通知单与专项计划录入平台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" v-cloak>
+  <header class="topbar no-print">
+    <div class="brand" @click="goList">通知单 · 专项计划 录入平台</div>
+    <div class="status" :class="{ok: status.recognition}">
+      {{ status.recognition ? '自动识别已启用' : '未配置识别服务，仅可手工录入' }}
+    </div>
+  </header>
+
+  <!-- ============ 列表 ============ -->
+  <main v-if="view === 'list'" class="page">
+    <div class="toolbar">
+      <input class="search" v-model="filters.q" placeholder="搜索编号、名称、产品、元素、部门…" @keyup.enter="load">
+      <select v-model="filters.doc_type" @change="load">
+        <option value="">全部类型</option>
+        <option value="notice">通知单</option>
+        <option value="plan">专项计划</option>
+      </select>
+      <label class="range">日期 <input type="date" v-model="filters.date_from" @change="load">
+        至 <input type="date" v-model="filters.date_to" @change="load"></label>
+      <button @click="load">查询</button>
+      <a class="btn" :href="exportUrl">导出 Excel</a>
+      <span class="spacer"></span>
+      <button class="primary" @click="newDoc">＋ 新建录入</button>
+    </div>
+
+    <table class="list">
+      <thead><tr><th>类型</th><th>编号</th><th>名称</th><th>日期</th><th>产品/件号</th><th>摘要</th><th>原件</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="d in docs" :key="d.id" @click="openDoc(d.id)">
+          <td><span class="tag" :class="d.doc_type">{{ typeName(d.doc_type) }}</span></td>
+          <td class="mono">{{ d.doc_no }}</td>
+          <td>{{ d.title }}</td>
+          <td class="mono">{{ d.date }}</td>
+          <td>{{ d.product }}</td>
+          <td class="summary">{{ summary(d.data) }}</td>
+          <td>{{ d.files.length || '' }}</td>
+          <td class="actions" @click.stop>
+            <button class="link" @click="viewDoc(d.id)">查看</button>
+            <button class="link danger" @click="removeDoc(d)">删除</button>
+          </td>
+        </tr>
+        <tr v-if="!docs.length"><td colspan="8" class="empty">暂无记录，点击右上角“新建录入”上传通知单或专项计划</td></tr>
+      </tbody>
+    </table>
+  </main>
+
+  <!-- ============ 录入 / 编辑 ============ -->
+  <main v-else-if="view === 'edit'" class="page edit">
+    <div class="toolbar">
+      <button @click="goList">← 返回列表</button>
+      <strong>{{ editingId ? '编辑记录' : '新建录入' }}</strong>
+      <span class="seg">
+        <button :class="{on: doc.doc_type === 'notice'}" @click="doc.doc_type = 'notice'">通知单</button>
+        <button :class="{on: doc.doc_type === 'plan'}" @click="doc.doc_type = 'plan'">专项计划</button>
+      </span>
+      <span class="spacer"></span>
+      <button v-if="editingId" @click="viewDoc(editingId)">打印视图</button>
+      <button class="primary" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存' }}</button>
+    </div>
+
+    <div class="split">
+      <!-- 左：原件与识别 -->
+      <section class="source">
+        <div class="drop" :class="{over: dragOver, busy: recognizing}"
+             @dragover.prevent="dragOver = true" @dragleave="dragOver = false" @drop.prevent="onDrop"
+             @click="$refs.fileInput.click()" tabindex="0" @paste="onPaste">
+          <input ref="fileInput" type="file" multiple hidden
+                 accept="image/*,.pdf,.docx,.xlsx,.xlsm,.txt" @change="onPick">
+          <template v-if="recognizing">
+            <div class="spinner"></div>
+            <div>正在识别 {{ pending.map(f => f.name).join('、') }}…<br><small>通常需要 20–60 秒</small></div>
+          </template>
+          <template v-else>
+            <div class="drop-title">拖入 / 点击选择 / Ctrl+V 粘贴</div>
+            <div>扫描件、手机照片、PDF、Word(.docx)、Excel(.xlsx)</div>
+            <small>同一份单据的多页可一次选择多个文件</small>
+          </template>
+        </div>
+        <div class="recog-opts">
+          <label>识别为
+            <select v-model="recogType">
+              <option value="auto">自动判断</option>
+              <option value="notice">通知单</option>
+              <option value="plan">专项计划</option>
+            </select>
+          </label>
+          <label><input type="checkbox" v-model="recogOverwrite"> 识别结果覆盖当前表单</label>
+        </div>
+        <div v-if="!status.recognition" class="note warn">服务器未配置识别服务，上传的文件只作为原件附件保存，请对照原件手工录入。</div>
+
+        <div v-if="files.length" class="file-tabs">
+          <button v-for="(f, i) in files" :key="f.id" :class="{on: i === activeFile}" @click="activeFile = i">
+            {{ f.name }}<span class="x" @click.stop="files.splice(i, 1); activeFile = 0">×</span>
+          </button>
+        </div>
+        <div v-if="currentFile" class="preview">
+          <img v-if="isImage(currentFile)" :src="fileUrl(currentFile)" @click="zoom = !zoom" :class="{zoom}">
+          <iframe v-else-if="isPdf(currentFile)" :src="fileUrl(currentFile)"></iframe>
+          <div v-else class="nopreview">该格式不支持在线预览，<a :href="fileUrl(currentFile, true)">下载原件</a></div>
+        </div>
+      </section>
+
+      <!-- 右：表单 -->
+      <section class="form">
+        <div v-if="message" class="note" :class="message.kind">{{ message.text }}</div>
+        <div v-if="duplicates.length" class="note warn">
+          编号“{{ doc.doc_no }}”已存在：
+          <a v-for="d in duplicates" :key="d.id" href="#" @click.prevent="openDoc(d.id)">{{ d.title || ('#' + d.id) }}</a>
+          ，请确认是否重复录入。
+        </div>
+        <div v-if="doc.uncertain.length" class="note warn">
+          <b>以下内容识别不确定，请对照原件核对：</b>
+          <ul><li v-for="(u, i) in doc.uncertain" :key="i">{{ u }} <button class="link" @click="doc.uncertain.splice(i,1)">已核对</button></li></ul>
+        </div>
+
+        <fieldset>
+          <legend>基本信息</legend>
+          <div class="grid">
+            <label>编号<input v-model="doc.doc_no" @blur="checkNo" class="mono"></label>
+            <label>日期<input v-model="doc.date" placeholder="YYYY-MM-DD" class="mono"></label>
+            <label class="wide">{{ doc.doc_type === 'plan' ? '计划名称' : '名称' }}<input v-model="doc.title"></label>
+            <label>{{ doc.doc_type === 'plan' ? '件号' : '产品' }}<input v-model="doc.product"></label>
+            <label>表单编码<input v-model="doc.form_code" class="mono"></label>
+            <template v-if="doc.doc_type === 'plan'">
+              <label>数量<input v-model="doc.quantity"></label>
+              <label>状态<input v-model="doc.status"></label>
+            </template>
+            <label class="wide">{{ doc.doc_type === 'plan' ? '试验目的' : '通知目的' }}<textarea v-model="doc.purpose" rows="2"></textarea></label>
+            <label class="wide">{{ doc.doc_type === 'plan' ? '准备事项 / 总体说明' : '试用要求' }}<textarea v-model="doc.requirement" rows="2"></textarea></label>
+            <label class="wide">公司<input v-model="doc.company"></label>
+          </div>
+        </fieldset>
+
+        <fieldset v-if="doc.doc_type === 'notice' || doc.changes.length">
+          <legend>变更对照（每个变更项一行）</legend>
+          <row-table :rows="doc.changes" :cols="cols.changes"></row-table>
+        </fieldset>
+
+        <fieldset>
+          <legend>{{ doc.doc_type === 'plan' ? '工作计划' : '具体要求' }}</legend>
+          <row-table :rows="doc.steps" :cols="doc.doc_type === 'plan' ? cols.planSteps : cols.noticeSteps"></row-table>
+        </fieldset>
+
+        <fieldset v-if="doc.doc_type === 'plan' || doc.risks.length">
+          <legend>风险识别</legend>
+          <row-table :rows="doc.risks" :cols="cols.risks"></row-table>
+        </fieldset>
+
+        <fieldset>
+          <legend>{{ doc.doc_type === 'plan' ? '会签' : '评审部门 / 评审人' }}</legend>
+          <row-table :rows="doc.signoffs" :cols="cols.signoffs"></row-table>
+        </fieldset>
+
+        <fieldset>
+          <legend>签发</legend>
+          <div class="grid">
+            <label v-if="doc.doc_type === 'notice'">发放部门<input v-model="doc.issuing_dept"></label>
+            <label>{{ doc.doc_type === 'plan' ? '编制 / 工艺员' : '经办' }}<input v-model="doc.author"></label>
+            <label v-if="doc.doc_type === 'plan'">校对<input v-model="doc.checker"></label>
+            <label>审核<input v-model="doc.approver"></label>
+            <label class="wide">{{ doc.doc_type === 'plan' ? '评审意见 / 备注' : '备注' }}<textarea v-model="doc.remarks" rows="2"></textarea></label>
+          </div>
+        </fieldset>
+      </section>
+    </div>
+  </main>
+
+  <!-- ============ 打印视图 ============ -->
+  <main v-else-if="view === 'print'" class="page printview">
+    <div class="toolbar no-print">
+      <button @click="goList">← 返回列表</button>
+      <button @click="openDoc(printDoc.id)">编辑</button>
+      <button class="primary" onclick="window.print()">打印</button>
+      <span class="spacer"></span>
+      <a v-for="f in printDoc.files" :key="f.id" class="btn" :href="fileUrl(f)" target="_blank">原件：{{ f.name }}</a>
+    </div>
+    <article class="sheet" v-if="printDoc">
+      <div class="sheet-head"><span>{{ printDoc.data.company }}</span><span class="mono">{{ printDoc.data.form_code }}</span></div>
+      <h1>{{ printDoc.data.doc_type === 'plan' ? printDoc.data.title : '通　　知' }}</h1>
+      <table class="kv">
+        <tr><th>编号</th><td class="mono">{{ printDoc.data.doc_no }}</td><th>日期</th><td class="mono">{{ printDoc.data.date }}</td></tr>
+        <tr v-if="printDoc.data.doc_type === 'notice'"><th>名称</th><td colspan="3">{{ printDoc.data.title }}</td></tr>
+        <tr><th>{{ printDoc.data.doc_type === 'plan' ? '件号' : '产品' }}</th><td>{{ printDoc.data.product }}</td>
+            <th>{{ printDoc.data.doc_type === 'plan' ? '数量 / 状态' : '' }}</th>
+            <td>{{ printDoc.data.doc_type === 'plan' ? [printDoc.data.quantity, printDoc.data.status].filter(Boolean).join(' / ') : '' }}</td></tr>
+        <tr><th>目的</th><td colspan="3">{{ printDoc.data.purpose }}</td></tr>
+        <tr v-if="printDoc.data.requirement"><th>{{ printDoc.data.doc_type === 'plan' ? '准备' : '试用要求' }}</th><td colspan="3" class="pre">{{ printDoc.data.requirement }}</td></tr>
+      </table>
+
+      <template v-if="printDoc.data.changes.length">
+        <h2>变更对照</h2>
+        <table class="grid-t"><tr><th>产品</th><th>变更项</th><th>变更前</th><th>变更后</th><th>数量</th></tr>
+          <tr v-for="(r, i) in printDoc.data.changes" :key="i"><td>{{ r.product }}</td><td>{{ r.parameter }}</td><td>{{ r.before }}</td><td>{{ r.after }}</td><td>{{ r.quantity }}</td></tr></table>
+      </template>
+
+      <template v-if="printDoc.data.steps.length">
+        <h2>{{ printDoc.data.doc_type === 'plan' ? '工作计划' : '具体要求' }}</h2>
+        <table class="grid-t">
+          <tr><th>序号</th><th v-if="printDoc.data.doc_type === 'plan'">计划内容</th><th>{{ printDoc.data.doc_type === 'plan' ? '具体开展工作' : '过程内容' }}</th><th>负责部门</th><th>开始/节点</th><th v-if="printDoc.data.doc_type === 'plan'">完成</th><th>说明</th></tr>
+          <tr v-for="(r, i) in printDoc.data.steps" :key="i"><td>{{ r.seq }}</td><td v-if="printDoc.data.doc_type === 'plan'">{{ r.phase }}</td><td class="pre">{{ r.content }}</td><td>{{ r.dept }}</td><td class="mono">{{ r.start }}</td><td v-if="printDoc.data.doc_type === 'plan'" class="mono">{{ r.end }}</td><td>{{ r.note }}</td></tr>
+        </table>
+      </template>
+
+      <template v-if="printDoc.data.risks.length">
+        <h2>风险识别</h2>
+        <table class="grid-t"><tr><th>分类</th><th>有无新增变化点</th><th>严重程度</th><th>临时预防措施</th></tr>
+          <tr v-for="(r, i) in printDoc.data.risks" :key="i"><td>{{ r.category }}</td><td>{{ r.change }}</td><td>{{ r.severity }}</td><td>{{ r.measure }}</td></tr></table>
+      </template>
+
+      <template v-if="printDoc.data.signoffs.length">
+        <h2>{{ printDoc.data.doc_type === 'plan' ? '会签' : '评审' }}</h2>
+        <table class="grid-t"><tr><th v-for="(r, i) in printDoc.data.signoffs" :key="i">{{ r.dept }}</th></tr>
+          <tr><td v-for="(r, i) in printDoc.data.signoffs" :key="i">{{ r.person }}</td></tr></table>
+      </template>
+
+      <p v-if="printDoc.data.remarks" class="pre"><b>备注：</b>{{ printDoc.data.remarks }}</p>
+      <div class="sign">
+        <span v-if="printDoc.data.issuing_dept">发放部门：{{ printDoc.data.issuing_dept }}</span>
+        <span>{{ printDoc.data.doc_type === 'plan' ? '编制' : '经办' }}：{{ printDoc.data.author }}</span>
+        <span v-if="printDoc.data.checker">校对：{{ printDoc.data.checker }}</span>
+        <span>审核：{{ printDoc.data.approver }}</span>
+      </div>
+    </article>
+  </main>
+
+  <div v-if="toast" class="toast">{{ toast }}</div>
+</div>
+
+<script type="text/x-template" id="row-table">
+  <div class="rt-wrap">
+    <table class="rt">
+      <thead><tr><th v-for="c in cols" :key="c.key" :style="{width: c.w}">{{ c.label }}</th><th class="ops"></th></tr></thead>
+      <tbody>
+        <tr v-for="(r, i) in rows" :key="i">
+          <td v-for="c in cols" :key="c.key" :data-label="c.label">
+            <textarea v-model="r[c.key]" rows="1" @input="autosize" :ref="autosizeRef"></textarea>
+          </td>
+          <td class="ops">
+            <button class="link" title="上移" @click="move(i, -1)" :disabled="i === 0">↑</button>
+            <button class="link" title="插入一行" @click="insert(i + 1)">＋</button>
+            <button class="link danger" title="删除" @click="rows.splice(i, 1)">×</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <button class="add" @click="insert(rows.length)">＋ 添加一行</button>
+  </div>
+</script>
+
+<script src="vendor/vue.global.prod.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
