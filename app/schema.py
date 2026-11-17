@@ -102,4 +102,19 @@ def normalize(data: dict) -> dict:
             base[key] = str(data[key])
     if base["doc_type"] not in DOC_TYPES:
         base["doc_type"] = "notice"
+    base["doc_no"] = format_doc_no(base["doc_no"], base["doc_type"])
     return base
+
+
+PLAN_NO_PREFIX = "Z"
+
+
+def format_doc_no(doc_no: str, doc_type: str) -> str:
+    """专项计划编号统一加前缀 Z（已有 Z 的不重复加）。"""
+    doc_no = doc_no.strip()
+    if doc_type == "plan" and doc_no:
+        if doc_no[0] in "zZ":
+            doc_no = PLAN_NO_PREFIX + doc_no[1:]
+        else:
+            doc_no = PLAN_NO_PREFIX + doc_no
+    return doc_no

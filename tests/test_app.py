@@ -117,3 +117,16 @@ def test_ledger_trial_date_and_tracking():
     x = client.get("/api/ledger/export", params={"doc_type": "plan"})
     assert x.status_code == 200 and x.content[:2] == b"PK"
     client.delete(f"/api/documents/{rec['id']}")
+
+
+def test_plan_doc_no_prefix_z():
+    from app.schema import format_doc_no
+    assert format_doc_no("20261104", "plan") == "Z20261104"
+    assert format_doc_no("z20261104", "plan") == "Z20261104"
+    assert format_doc_no("Z20261104", "plan") == "Z20261104"
+    assert format_doc_no("T20261110", "notice") == "T20261110"
+    assert format_doc_no("", "plan") == ""
+    rec = client.post("/api/documents", json={"data": empty_document("plan") | {"doc_no": "20261104"}}).json()
+    assert rec["doc_no"] == "Z20261104" and rec["data"]["doc_no"] == "Z20261104"
+    assert client.get("/api/check-no", params={"doc_no": "20261104", "doc_type": "plan"}).json()[0]["id"] == rec["id"]
+    client.delete(f"/api/documents/{rec['id']}")

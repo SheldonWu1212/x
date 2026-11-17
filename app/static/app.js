@@ -101,6 +101,14 @@ createApp({
       },
     };
   },
+  watch: {
+    'doc.doc_type'(t, old) {
+      if (!this.doc || !old) return;
+      // 记录 Z 是否是切换类型时自动加的，切回通知单时才去掉
+      if (t === 'plan') { this._autoZ = !/^[zZ]/.test((this.doc.doc_no || '').trim()); this.fmtNo(); }
+      else { this.fmtNo(); this._autoZ = false; }
+    },
+  },
   computed: {
     currentFile() { return this.files[this.activeFile] || null; },
     exportUrl() {
@@ -254,9 +262,16 @@ createApp({
         else if (!cur && v) this.doc[k] = v;
       }
     },
+    // 专项计划编号默认加前缀 Z（与服务端 format_doc_no 规则一致）
+    fmtNo() {
+      const no = (this.doc.doc_no || '').trim();
+      if (this.doc.doc_type === 'plan' && no) this.doc.doc_no = 'Z' + no.replace(/^[zZ]/, '');
+      else if (this.doc.doc_type === 'notice' && /^Z/.test(no) && this._autoZ) this.doc.doc_no = no.slice(1);
+    },
     async checkNo() {
+      this.fmtNo();
       if (!this.doc.doc_no) { this.duplicates = []; return; }
-      const p = new URLSearchParams({ doc_no: this.doc.doc_no });
+      const p = new URLSearchParams({ doc_no: this.doc.doc_no, doc_type: this.doc.doc_type });
       if (this.editingId) p.set('exclude_id', this.editingId);
       this.duplicates = await api('/api/check-no?' + p);
     },

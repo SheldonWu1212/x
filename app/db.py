@@ -28,6 +28,15 @@ def init():
         CREATE INDEX IF NOT EXISTS idx_documents_date ON documents(date);
         CREATE INDEX IF NOT EXISTS idx_documents_no ON documents(doc_no);
         """)
+        # 历史专项计划编号补加前缀 Z
+        from .schema import format_doc_no
+        for r in conn.execute("SELECT id, doc_no, data FROM documents WHERE doc_type='plan'").fetchall():
+            new_no = format_doc_no(r["doc_no"] or "", "plan")
+            if new_no != (r["doc_no"] or ""):
+                data = json.loads(r["data"])
+                data["doc_no"] = new_no
+                conn.execute("UPDATE documents SET doc_no=?, data=? WHERE id=?",
+                             (new_no, json.dumps(data, ensure_ascii=False), r["id"]))
 
 
 @contextmanager

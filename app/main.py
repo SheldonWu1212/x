@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from . import db, ledger
 from .extract import MODEL, RecognitionError, UploadedFile, api_configured, recognize
-from .schema import DOC_TYPES, empty_document, normalize
+from .schema import DOC_TYPES, empty_document, format_doc_no, normalize
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -150,7 +150,8 @@ def delete_document(doc_id: int):
 
 
 @app.get("/api/check-no")
-def check_no(doc_no: str, exclude_id: int | None = None):
+def check_no(doc_no: str, doc_type: str = "", exclude_id: int | None = None):
+    doc_no = format_doc_no(doc_no, doc_type)
     return [{"id": d["id"], "title": d["title"]} for d in db.find_by_no(doc_no, exclude_id)]
 
 
