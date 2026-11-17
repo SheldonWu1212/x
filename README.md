@@ -20,6 +20,16 @@
 
 ## 部署
 
+### Windows（最简单）
+
+1. 安装 Python 3.10 或更高版本：https://www.python.org/downloads/ （安装时勾选 “Add python.exe to PATH”）
+2. 在 GitHub 页面点 Code → Download ZIP 下载代码，解压
+3. 把 `.env.example` 复制一份，改名为 `.env`，用记事本打开，填写 `ANTHROPIC_API_KEY`（不填也能用，只是不能自动识别）
+4. 双击 `start.bat`。第一次运行会自动安装依赖，几分钟后浏览器会打开平台
+5. 同一局域网的其他电脑可以访问 `http://这台电脑的IP:8000`。如果打不开，在 Windows 防火墙中放行 8000 端口
+
+### Linux 服务器
+
 ```bash
 pip install -r requirements.txt
 cp .env.example .env      # 填写 ANTHROPIC_API_KEY
