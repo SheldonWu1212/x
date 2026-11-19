@@ -23,10 +23,19 @@
 ### Windows（最简单）
 
 1. 安装 Python 3.10 或更高版本：https://www.python.org/downloads/ （安装时勾选 “Add python.exe to PATH”）
-2. 在 GitHub 页面点 Code → Download ZIP 下载代码，解压
-3. 把 `.env.example` 复制一份，改名为 `.env`，用记事本打开，填写 `ANTHROPIC_API_KEY`（不填也能用，只是不能自动识别）
-4. 双击 `start.bat`。第一次运行会自动安装依赖，几分钟后浏览器会打开平台
-5. 同一局域网的其他电脑可以访问 `http://这台电脑的IP:8000`。如果打不开，在 Windows 防火墙中放行 8000 端口
+2. 在 GitHub 页面点 Code → Download ZIP 下载代码，解压到英文路径，例如 `D:\notice-platform`
+3. （可选）把 `.env.example` 复制一份，改名为 `.env`，填写 `ANTHROPIC_API_KEY` 以启用自动识别
+4. 双击 **`setup.bat`**，只需运行一次：它会安装依赖、在桌面创建“通知单录入平台”图标，并询问是否开机自动启动
+5. 以后双击桌面图标即可打开平台。平台在后台运行，不会出现黑色窗口；已经在运行时，双击图标就直接打开浏览器
+6. 同一局域网的其他电脑访问 `http://这台电脑的IP:8000`。首次启动时如果防火墙弹窗询问，点“允许访问”
+
+| 文件 | 作用 |
+|---|---|
+| `setup.bat` | 安装 / 修复，重建桌面图标，修改开机自启设置（重新运行即可） |
+| 桌面图标 / `launch.vbs` | 后台启动平台（未运行时）并打开浏览器 |
+| `stop.bat` | 停止后台运行的平台 |
+| `start.bat` | 带黑色窗口启动，能直接看到报错，排查问题时用 |
+| `data\server.log` | 后台运行日志 |
 
 ### Linux 服务器
 
