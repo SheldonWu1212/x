@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import db, ledger
-from .extract import MODEL, RecognitionError, UploadedFile, api_configured, recognize
+from .extract import RecognitionError, UploadedFile, api_configured, provider, provider_model, recognize
 from .schema import DOC_TYPES, empty_document, format_doc_no, normalize
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -41,7 +41,7 @@ def _clean_files(files: list[FileRef]) -> list[dict]:
 
 @app.get("/api/status")
 def status():
-    return {"recognition": api_configured(), "model": MODEL, "doc_types": DOC_TYPES}
+    return {"recognition": api_configured(), "provider": provider(), "model": provider_model(), "doc_types": DOC_TYPES}
 
 
 @app.get("/api/template")

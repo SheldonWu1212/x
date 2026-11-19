@@ -15,7 +15,11 @@ import anthropic
 
 from .schema import DOCUMENT_SCHEMA, normalize
 
+# 识别服务：RECOGNIZER=claude / deepseek；不设置时按已配置的 Key 自动选择（两者都有时用 Claude）
 MODEL = os.environ.get("CLAUDE_MODEL", "claude-opus-5-5")
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")  # deepseek-flash 支持图片输入
+DEEPSEEK_BASE_URL = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+MAX_PDF_PAGES = 10
 EFFORT = os.environ.get("CLAUDE_EFFORT", "medium")
 # 模型因安全策略拒答时由服务端自动换用后备模型重试；设为 0 可关闭
 ENABLE_FALLBACK = os.environ.get("CLAUDE_FALLBACK", "1") != "0"
@@ -54,8 +58,24 @@ class UploadedFile:
     content: bytes
 
 
+def provider() -> str:
+    """当前使用的识别服务：'claude'、'deepseek'，未配置时返回 ''。"""
+    has_claude = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    has_deepseek = bool(os.environ.get("DEEPSEEK_API_KEY"))
+    choice = os.environ.get("RECOGNIZER", "").strip().lower()
+    if choice == "deepseek":
+        return "deepseek" if has_deepseek else ""
+    if choice == "claude":
+        return "claude" if has_claude else ""
+    return "claude" if has_claude else ("deepseek" if has_deepseek else "")
+
+
+def provider_model() -> str:
+    return {"claude": MODEL, "deepseek": DEEPSEEK_MODEL}.get(provider(), "")
+
+
 def api_configured() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    return bool(provider())
 
 
 # ---------- 各类文件转为 Claude 输入块 ----------
@@ -201,25 +221,50 @@ def file_to_blocks(f: UploadedFile) -> list[dict]:
     raise RecognitionError(f"不支持的文件类型：{ext or f.filename}")
 
 
-# ---------- 调用 Claude ----------
+# ---------- 调用识别服务 ----------
 
-def recognize(files: list[UploadedFile], doc_type_hint: str = "auto") -> dict:
-    if not files:
-        raise RecognitionError("没有收到文件")
-    if not api_configured():
-        raise RecognitionError("服务器未配置 ANTHROPIC_API_KEY，无法自动识别，请手工录入")
-
-    content: list[dict] = []
-    for f in files:
-        content.extend(file_to_blocks(f))
-
+def _user_prompt(n_files: int, doc_type_hint: str) -> str:
     hint = {
         "notice": "这是一份通知单。",
         "plan": "这是一份专项计划。",
     }.get(doc_type_hint, "请先判断这是通知单还是专项计划。")
-    pages = "以上材料属于同一份单据（可能是多页）。" if len(files) > 1 else ""
-    content.append({"type": "text", "text": f"{pages}{hint}请按规则完整转录为 JSON。"})
+    pages = "以上材料属于同一份单据（可能是多页）。" if n_files > 1 else ""
+    return f"{pages}{hint}请按规则完整转录为 JSON。"
 
+
+def recognize(files: list[UploadedFile], doc_type_hint: str = "auto") -> dict:
+    if not files:
+        raise RecognitionError("没有收到文件")
+    which = provider()
+    if not which:
+        raise RecognitionError("服务器未配置识别服务的 API Key，无法自动识别，请手工录入")
+
+    content: list[dict] = []
+    for f in files:
+        content.extend(file_to_blocks(f))
+    content.append({"type": "text", "text": _user_prompt(len(files), doc_type_hint)})
+
+    text = _call_deepseek(content) if which == "deepseek" else _call_claude(content)
+    try:
+        data = json.loads(_strip_fence(text))
+    except json.JSONDecodeError:
+        raise RecognitionError("识别结果格式异常，请重试")
+    if not isinstance(data, dict):
+        raise RecognitionError("识别结果格式异常，请重试")
+    return normalize(data)
+
+
+def _strip_fence(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        text = text.rsplit("```", 1)[0]
+    return text
+
+
+# ----- Claude -----
+
+def _call_claude(content: list[dict]) -> str:
     client = anthropic.Anthropic(timeout=300)
     params = dict(
         model=MODEL,
@@ -254,9 +299,99 @@ def recognize(files: list[UploadedFile], doc_type_hint: str = "auto") -> dict:
         raise RecognitionError("模型拒绝处理该文件，请手工录入")
     if response.stop_reason == "max_tokens":
         raise RecognitionError("单据内容过长，识别被截断，请分页上传")
-    text = next((b.text for b in response.content if b.type == "text"), "")
+    return next((b.text for b in response.content if b.type == "text"), "")
+
+
+# ----- DeepSeek（OpenAI 兼容接口）-----
+
+def _json_template() -> str:
+    """DeepSeek 的 JSON 模式不校验结构，把字段模板写进提示词。"""
+    def sample(spec):
+        if spec["type"] == "array":
+            item = spec["items"]
+            return [sample(item)] if item["type"] == "object" else ["字段: 原因"]
+        if spec["type"] == "object":
+            return {k: sample(v) for k, v in spec["properties"].items()}
+        if "enum" in spec:
+            return " 或 ".join(spec["enum"])
+        return ""
+    return json.dumps(sample(DOCUMENT_SCHEMA), ensure_ascii=False, indent=1)
+
+
+FIELD_GUIDE = """字段含义：doc_type 单据类型（notice 通知单 / plan 专项计划）；company 公司；form_code 表单编码；doc_no 编号；
+title 名称；date 日期；product 产品或件号；purpose 目的；requirement 试用要求或准备事项；quantity 数量；status 状态；
+issuing_dept 发放部门；author 经办/编制/工艺员；checker 校对；approver 审核；
+changes 变更对照（product 产品, parameter 变更项, before 变更前, after 变更后, quantity 数量/范围）；
+steps 工作计划或具体要求（seq 序号, phase 计划内容, content 具体工作/过程内容, dept 负责部门/责任人, start 开始时间/时间节点, end 完成时间, note 说明/点检）；
+risks 风险识别（category 分类, change 有无新增变化点, severity 严重程度, measure 临时预防措施）；
+signoffs 评审/会签（dept 部门, person 签字人）；remarks 备注/评审意见；uncertain 需人工核对的内容。"""
+
+
+def _to_openai_parts(content: list[dict]) -> list[dict]:
+    parts = []
+    for block in content:
+        if block["type"] == "text":
+            parts.append({"type": "text", "text": block["text"]})
+        elif block["type"] == "image":
+            src = block["source"]
+            parts.append({"type": "image_url",
+                          "image_url": {"url": f"data:{src['media_type']};base64,{src['data']}"}})
+        elif block["type"] == "document":
+            parts.extend(_pdf_to_parts(base64.standard_b64decode(block["source"]["data"])))
+    return parts
+
+
+def _pdf_to_parts(data: bytes) -> list[dict]:
+    """DeepSeek 不接收 PDF：有文字层的页取文字，扫描页渲染成图片。"""
+    import fitz  # PyMuPDF
+
+    parts = []
+    with fitz.open(stream=data, filetype="pdf") as pdf:
+        if pdf.page_count > MAX_PDF_PAGES:
+            raise RecognitionError(f"PDF 超过 {MAX_PDF_PAGES} 页，请拆分后再上传")
+        for i, page in enumerate(pdf, 1):
+            text = page.get_text().strip()
+            if len(text) > 50:
+                parts.append({"type": "text", "text": f"[PDF 第 {i} 页文字]\n{text}"})
+            else:
+                png = page.get_pixmap(dpi=200).tobytes("png")
+                block = _image_block(png)
+                src = block["source"]
+                parts.append({"type": "image_url",
+                              "image_url": {"url": f"data:{src['media_type']};base64,{src['data']}"}})
+    return parts
+
+
+def _call_deepseek(content: list[dict]) -> str:
+    import openai
+
+    client = openai.OpenAI(api_key=os.environ["DEEPSEEK_API_KEY"], base_url=DEEPSEEK_BASE_URL,
+                           timeout=300, max_retries=2)
+    system = f"{SYSTEM_PROMPT}\n\n{FIELD_GUIDE}\n\n只输出一个 JSON 对象，结构如下（数组可有多行，没有内容时为空数组）：\n{_json_template()}"
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        raise RecognitionError("识别结果格式异常，请重试")
-    return normalize(data)
+        response = client.chat.completions.create(
+            model=DEEPSEEK_MODEL,
+            max_tokens=32000,
+            response_format={"type": "json_object"},
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": _to_openai_parts(content)}],
+        )
+    except openai.AuthenticationError:
+        raise RecognitionError("DeepSeek API Key 无效，请检查 DEEPSEEK_API_KEY")
+    except openai.PermissionDeniedError:
+        raise RecognitionError("DeepSeek API Key 没有调用该模型的权限")
+    except openai.RateLimitError:
+        raise RecognitionError("调用太频繁或余额不足，请稍后再试或检查 DeepSeek 账户余额")
+    except openai.BadRequestError as e:
+        raise RecognitionError(f"识别请求被拒绝：{e.message}（如使用的模型不支持图片，请改用 deepseek-flash）")
+    except openai.APIStatusError as e:
+        if e.status_code == 402:
+            raise RecognitionError("DeepSeek 账户余额不足，请充值后再试")
+        raise RecognitionError(f"识别服务出错（{e.status_code}），请稍后重试")
+    except openai.APIConnectionError:
+        raise RecognitionError("无法连接 DeepSeek，请检查服务器网络")
+
+    choice = response.choices[0]
+    if choice.finish_reason == "length":
+        raise RecognitionError("单据内容过长，识别被截断，请分页上传")
+    return choice.message.content or ""

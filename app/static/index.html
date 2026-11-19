@@ -12,7 +12,7 @@
   <header class="topbar no-print">
     <div class="brand" @click="goList">通知单 · 专项计划 录入平台</div>
     <div class="status" :class="{ok: status.recognition}">
-      {{ status.recognition ? '自动识别已启用' : '未配置识别服务，仅可手工录入' }}
+      {{ status.recognition ? '自动识别：' + (status.provider === 'deepseek' ? 'DeepSeek' : 'Claude') : '未配置识别服务，仅可手工录入' }}
     </div>
   </header>
 
