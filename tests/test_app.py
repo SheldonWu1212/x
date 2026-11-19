@@ -157,3 +157,11 @@ def test_old_record_without_new_field_exports():
     rec = [d for d in client.get("/api/documents").json() if d["doc_no"] == "OLD1"][0]
     assert rec["data"]["production_qty"] == ""
     client.delete(f"/api/documents/{rec['id']}")
+
+
+def test_frontend_and_backend_versions_match():
+    import re
+    from app import VERSION
+    js = open(os.path.join(os.path.dirname(__file__), "..", "app", "static", "app.js"), encoding="utf-8").read()
+    assert re.search(r"const APP_VERSION = '([^']+)'", js).group(1) == VERSION
+    assert client.get("/api/status").json()["version"] == VERSION

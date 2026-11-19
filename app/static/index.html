@@ -13,8 +13,13 @@
     <div class="brand" @click="goList">通知单 · 专项计划 录入平台</div>
     <div class="status" :class="{ok: status.recognition}">
       {{ status.recognition ? '自动识别：' + (status.provider === 'deepseek' ? 'DeepSeek' : 'Claude') : '未配置识别服务，仅可手工录入' }}
+      <span class="ver">v{{ appVersion }}</span>
     </div>
   </header>
+  <div v-if="statusLoaded && status.version !== appVersion" class="banner no-print">
+    后台程序还是旧版本（{{ status.version || '1.4 以前' }}），新功能不会生效，保存时新字段也会丢失。
+    请双击平台文件夹里的 <b>stop.bat</b>，再双击桌面图标重新打开。
+  </div>
 
   <!-- ============ 列表 ============ -->
   <main v-if="view === 'list'" class="page">

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import db, ledger
+from . import VERSION, db, ledger
 from .extract import RecognitionError, UploadedFile, api_configured, provider, provider_model, recognize
 from .schema import DOC_TYPES, empty_document, format_doc_no, normalize
 
@@ -41,7 +41,7 @@ def _clean_files(files: list[FileRef]) -> list[dict]:
 
 @app.get("/api/status")
 def status():
-    return {"recognition": api_configured(), "provider": provider(), "model": provider_model(), "doc_types": DOC_TYPES}
+    return {"version": VERSION, "recognition": api_configured(), "provider": provider(), "model": provider_model(), "doc_types": DOC_TYPES}
 
 
 @app.get("/api/template")

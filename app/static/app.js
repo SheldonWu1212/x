@@ -1,5 +1,6 @@
 const { createApp } = Vue;
 
+const APP_VERSION = '1.5.0'; // 与 app/__init__.py 的 VERSION 保持一致
 const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
@@ -44,6 +45,8 @@ createApp({
     return {
       view: 'list',
       status: { recognition: false },
+      appVersion: APP_VERSION,
+      statusLoaded: false,
       docs: [],
       listTab: 'all',
       ledgerRows: [],
@@ -119,7 +122,7 @@ createApp({
     },
   },
   async mounted() {
-    try { this.status = await api('/api/status'); } catch (e) { /* 忽略 */ }
+    try { this.status = await api('/api/status'); this.statusLoaded = true; } catch (e) { /* 忽略 */ }
     try { const t = localStorage.getItem('listTab'); if (['all', 'notice', 'plan'].includes(t)) this.listTab = t; } catch (e) { /* 忽略 */ }
     window.addEventListener('hashchange', this.route);
     window.addEventListener('beforeunload', e => {

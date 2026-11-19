@@ -139,3 +139,6 @@ table.list { width: 100%; border-collapse: collapse; background: var(--panel); b
 .hint { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
 .nowrap { white-space: nowrap; }
 .list.ledger td.pre { white-space: pre-wrap; min-width: 280px; }
+
+.status .ver { margin-left: 8px; opacity: .7; }
+.banner { background: var(--err); color: #fff; padding: 10px 20px; font-size: 14px; }

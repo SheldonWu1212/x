@@ -21,5 +21,6 @@
 ## 约定
 
 - Windows 脚本编码：`.bat` 为 UTF-8 + CRLF 且首行后 `chcp 65001`，`if (...)` 块内的 echo 不能出现半角括号；`.ps1` 为 UTF-8 带 BOM；`.vbs` 为 UTF-16 LE 带 BOM。`.gitattributes` 已对这三类文件设为 `-text`。
+- 版本号：每次改代码都要同时更新 `app/__init__.py` 的 `VERSION` 和 `app/static/app.js` 的 `APP_VERSION`（页面比对两者，不一致时提示用户重启后台）。
 - 新增字段：在 `app/schema.py` 的 `DOCUMENT_SCHEMA` 中加，再在 `app/static/index.html` 表单中加输入框；DeepSeek 的提示词字段说明在 `extract.py` 的 `FIELD_GUIDE`。
 - 代码仓库：GitHub `SheldonWu1212/x`，分支 `claude/bold-cannon-w09153`。
