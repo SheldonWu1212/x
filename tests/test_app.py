@@ -130,3 +130,30 @@ def test_plan_doc_no_prefix_z():
     assert rec["doc_no"] == "Z20261104" and rec["data"]["doc_no"] == "Z20261104"
     assert client.get("/api/check-no", params={"doc_no": "20261104", "doc_type": "plan"}).json()[0]["id"] == rec["id"]
     client.delete(f"/api/documents/{rec['id']}")
+
+
+def test_production_qty_column():
+    from app import ledger
+    d = empty_document("notice") | {"production_qty": "3箱"}
+    assert ledger.row({"id": 1, "data": d})["production_qty"] == "3箱"
+    old = empty_document("notice") | {"changes": [
+        {"product": "830-VP10", "parameter": "Cu", "before": "", "after": "", "quantity": "当日全部炉次 1电炉"},
+        {"product": "830-VP10", "parameter": "Sn", "before": "", "after": "", "quantity": "当日全部炉次 1电炉"}]}
+    assert ledger.row({"id": 2, "data": old})["production_qty"] == "当日全部炉次 1电炉"
+    plan = empty_document("plan") | {"quantity": "6件"}
+    assert ledger.row({"id": 3, "data": plan})["production_qty"] == "6件"
+
+
+def test_old_record_without_new_field_exports():
+    import json as _json
+    from app import db
+    old = empty_document("notice") | {"doc_no": "OLD1", "title": "旧记录"}
+    old.pop("production_qty")
+    with db.connect() as conn:
+        conn.execute("INSERT INTO documents (doc_type, doc_no, title, date, product, data, files, created_at, updated_at)"
+                     " VALUES ('notice','OLD1','旧记录','','',?,'[]','','')", (_json.dumps(old, ensure_ascii=False),))
+    assert client.get("/api/export").status_code == 200
+    assert client.get("/api/ledger/export", params={"doc_type": "notice"}).status_code == 200
+    rec = [d for d in client.get("/api/documents").json() if d["doc_no"] == "OLD1"][0]
+    assert rec["data"]["production_qty"] == ""
+    client.delete(f"/api/documents/{rec['id']}")

@@ -163,7 +163,7 @@ def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
     docs = db.search(q, doc_type, date_from, date_to)
     wb = Workbook()
     sheets = {
-        "单据汇总": ["类型", "编号", "名称", "日期", "产品/件号", "目的", "试用要求/说明", "数量", "状态",
+        "单据汇总": ["类型", "编号", "名称", "日期", "产品/件号", "生产数量", "目的", "试用要求/说明", "数量", "状态",
                  "发放部门", "经办/编制", "校对", "审核", "备注", "录入时间"],
         "变更明细": ["类型", "编号", "名称", "日期", "产品", "变更项", "变更前", "变更后", "数量/范围"],
         "工作计划": ["类型", "编号", "名称", "日期", "序号", "计划内容", "具体工作", "负责部门", "开始时间", "完成时间", "说明"],
@@ -184,7 +184,7 @@ def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
         d = doc["data"]
         t = DOC_TYPES.get(d["doc_type"], d["doc_type"])
         head = [t, d["doc_no"], d["title"], d["date"]]
-        ws_map["单据汇总"].append(head + [d["product"], d["purpose"], d["requirement"], d["quantity"], d["status"],
+        ws_map["单据汇总"].append(head + [d["product"], d["production_qty"], d["purpose"], d["requirement"], d["quantity"], d["status"],
                                      d["issuing_dept"], d["author"], d["checker"], d["approver"], d["remarks"],
                                      doc["created_at"]])
         for r in d["changes"]:
@@ -231,7 +231,7 @@ def export_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", da
     ws = wb.active
     ws.title = name
     headers = ["序号"] + [label for _, label in ledger.COLUMNS]
-    widths = [6, 14, 28, 14, 40, 24, 60]
+    widths = [6, 14, 28, 14, 16, 40, 24, 60]
     ws.append([name])
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
     ws["A1"].font = Font(bold=True, size=14)

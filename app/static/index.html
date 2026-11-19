@@ -41,18 +41,19 @@
     <template v-if="listTab !== 'all'">
       <p class="hint">试验时间取负责部门为“造型车间”的时间；需跟踪项取“清理”“检验”环节（通知单取清理车间、质保室/质量室负责的事项）。如需调整，请编辑对应单据的{{ listTab === 'plan' ? '工作计划' : '具体要求' }}。</p>
       <table class="list ledger">
-        <thead><tr><th>序号</th><th>编号</th><th>名称</th><th>产品件号</th><th>{{ listTab === 'plan' ? '试验目的' : '通知目的' }}</th><th>试验时间</th><th>需跟踪项</th></tr></thead>
+        <thead><tr><th>序号</th><th>编号</th><th>名称</th><th>产品件号</th><th>生产数量</th><th>{{ listTab === 'plan' ? '试验目的' : '通知目的' }}</th><th>试验时间</th><th>需跟踪项</th></tr></thead>
         <tbody>
           <tr v-for="(r, i) in ledgerRows" :key="r.id" @click="openDoc(r.id)">
             <td>{{ i + 1 }}</td>
             <td class="mono nowrap">{{ r.doc_no }}</td>
             <td>{{ r.title }}</td>
             <td>{{ r.product }}</td>
+            <td class="nowrap">{{ r.production_qty || '—' }}</td>
             <td>{{ r.purpose }}</td>
             <td class="mono nowrap">{{ r.trial_date || '—' }}</td>
             <td class="pre">{{ r.tracking || '—' }}</td>
           </tr>
-          <tr v-if="!ledgerRows.length"><td colspan="7" class="empty">暂无{{ typeName(listTab) }}</td></tr>
+          <tr v-if="!ledgerRows.length"><td colspan="8" class="empty">暂无{{ typeName(listTab) }}</td></tr>
         </tbody>
       </table>
     </template>
@@ -154,6 +155,7 @@
             <label>日期<input v-model="doc.date" placeholder="YYYY-MM-DD" class="mono"></label>
             <label class="wide">{{ doc.doc_type === 'plan' ? '计划名称' : '名称' }}<input v-model="doc.title"></label>
             <label>{{ doc.doc_type === 'plan' ? '件号' : '产品' }}<input v-model="doc.product"></label>
+            <label>生产数量<input v-model="doc.production_qty" placeholder="如 3箱、2包、6件"></label>
             <label>表单编码<input v-model="doc.form_code" class="mono"></label>
             <template v-if="doc.doc_type === 'plan'">
               <label>数量<input v-model="doc.quantity"></label>
@@ -215,8 +217,8 @@
         <tr><th>编号</th><td class="mono">{{ printDoc.data.doc_no }}</td><th>日期</th><td class="mono">{{ printDoc.data.date }}</td></tr>
         <tr v-if="printDoc.data.doc_type === 'notice'"><th>名称</th><td colspan="3">{{ printDoc.data.title }}</td></tr>
         <tr><th>{{ printDoc.data.doc_type === 'plan' ? '件号' : '产品' }}</th><td>{{ printDoc.data.product }}</td>
-            <th>{{ printDoc.data.doc_type === 'plan' ? '数量 / 状态' : '' }}</th>
-            <td>{{ printDoc.data.doc_type === 'plan' ? [printDoc.data.quantity, printDoc.data.status].filter(Boolean).join(' / ') : '' }}</td></tr>
+            <th>生产数量</th><td>{{ printDoc.data.production_qty }}</td></tr>
+        <tr v-if="printDoc.data.doc_type === 'plan'"><th>数量 / 状态</th><td colspan="3">{{ [printDoc.data.quantity, printDoc.data.status].filter(Boolean).join(' / ') }}</td></tr>
         <tr><th>目的</th><td colspan="3">{{ printDoc.data.purpose }}</td></tr>
         <tr v-if="printDoc.data.requirement"><th>{{ printDoc.data.doc_type === 'plan' ? '准备' : '试用要求' }}</th><td colspan="3" class="pre">{{ printDoc.data.requirement }}</td></tr>
       </table>

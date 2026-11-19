@@ -59,6 +59,7 @@ DOCUMENT_SCHEMA = _obj({
     "purpose": _str,         # 目的
     "requirement": _str,     # 试用要求 / 准备事项等总体说明
     "quantity": _str,        # 数量
+    "production_qty": _str,  # 生产数量：X箱 / X包 / X件 等
     "status": _str,          # 状态（样件、小批 等）
     "issuing_dept": _str,    # 发放部门
     "author": _str,          # 经办 / 编制 / 工艺员

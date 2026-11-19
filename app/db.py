@@ -4,6 +4,8 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 
+from .schema import normalize
+
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.dirname(__file__)), "data"))
 DB_PATH = os.path.join(DATA_DIR, "records.db")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
@@ -62,7 +64,7 @@ def _row(r: sqlite3.Row) -> dict:
         "title": r["title"],
         "date": r["date"],
         "product": r["product"],
-        "data": json.loads(r["data"]),
+        "data": normalize(json.loads(r["data"])),  # 补齐后来新增的字段
         "files": json.loads(r["files"]),
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],

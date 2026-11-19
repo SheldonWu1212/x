@@ -16,6 +16,7 @@ COLUMNS = [
     ("doc_no", "编号"),
     ("title", "名称"),
     ("product", "产品件号"),
+    ("production_qty", "生产数量"),
     ("purpose", "目的"),
     ("trial_date", "试验时间"),
     ("tracking", "需跟踪项"),
@@ -63,6 +64,20 @@ def format_tracking(steps: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def production_qty(data: dict) -> str:
+    """优先用识别 / 录入的生产数量；旧记录没有时，通知单取变更表的“数量”，专项计划取“数量”。"""
+    if data.get("production_qty", "").strip():
+        return data["production_qty"].strip()
+    if data["doc_type"] == "plan":
+        return data["quantity"].strip()
+    seen = []
+    for c in data["changes"]:
+        q = c["quantity"].strip()
+        if q and q not in seen:
+            seen.append(q)
+    return "、".join(seen)
+
+
 def row(doc: dict) -> dict:
     d = doc["data"]
     return {
@@ -71,6 +86,7 @@ def row(doc: dict) -> dict:
         "doc_no": d["doc_no"],
         "title": d["title"],
         "product": d["product"],
+        "production_qty": production_qty(d),
         "purpose": d["purpose"],
         "trial_date": trial_date(d),
         "tracking": format_tracking(tracking_steps(d)),

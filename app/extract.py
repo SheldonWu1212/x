@@ -45,7 +45,10 @@ SYSTEM_PROMPT = """你是铸造企业工艺技术室的单据录入员，负责�
 6. 签字栏：signoffs 按部门逐个列出；手写签名能辨认就写姓名，辨认不出写“已签字”，空白写空字符串。审核等手写签名同理。
 7. 原文中有但字段放不下的内容（例如红字提示、评审意见）写入 remarks 或对应步骤的 content。
 8. 看不清或拿不准的地方照最可能的写，同时在 uncertain 中写明“字段: 原因”，方便人工核对。
-9. 没有的字段一律写空字符串或空数组。"""
+9. 没有的字段一律写空字符串或空数组。
+10. 生产数量（production_qty）：本次试验 / 生产安排的数量，原文常写作“X箱”“X包”“X件”“X炉”等，照原文写并保留单位，
+    有多种说法时用“、”连接（如“1电炉、当日全部炉次”）；取样、检测用的数量（如“每包取1组试棒”“取1箱进行本体检测”）不是生产数量，
+    不要填入；专项计划的“数量”（如“6件”）同时填入 production_qty；原文没写就留空。"""
 
 
 class RecognitionError(Exception):
@@ -320,7 +323,7 @@ def _json_template() -> str:
 
 FIELD_GUIDE = """字段含义：doc_type 单据类型（notice 通知单 / plan 专项计划）；company 公司；form_code 表单编码；doc_no 编号；
 title 名称；date 日期；product 产品或件号；purpose 目的；requirement 试用要求或准备事项；quantity 数量；status 状态；
-issuing_dept 发放部门；author 经办/编制/工艺员；checker 校对；approver 审核；
+production_qty 生产数量（X箱/X包/X件，不含取样检测数量）；issuing_dept 发放部门；author 经办/编制/工艺员；checker 校对；approver 审核；
 changes 变更对照（product 产品, parameter 变更项, before 变更前, after 变更后, quantity 数量/范围）；
 steps 工作计划或具体要求（seq 序号, phase 计划内容, content 具体工作/过程内容, dept 负责部门/责任人, start 开始时间/时间节点, end 完成时间, note 说明/点检）；
 risks 风险识别（category 分类, change 有无新增变化点, severity 严重程度, measure 临时预防措施）；
