@@ -1,6 +1,6 @@
 const { createApp } = Vue;
 
-const APP_VERSION = '1.5.0'; // 与 app/__init__.py 的 VERSION 保持一致
+const APP_VERSION = '1.5.1'; // 与 app/__init__.py 的 VERSION 保持一致
 const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
