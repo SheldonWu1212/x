@@ -1,6 +1,6 @@
 const { createApp } = Vue;
 
-const APP_VERSION = '1.6.0'; // 与 app/__init__.py 的 VERSION 保持一致
+const APP_VERSION = '1.6.1'; // 与 app/__init__.py 的 VERSION 保持一致
 const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
@@ -125,6 +125,12 @@ createApp({
     },
   },
   computed: {
+    backendNewer() {
+      const v = s => (s || '0').split('.').map(Number);
+      const [a, b] = [v(this.status.version), v(this.appVersion)];
+      for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+      return false;
+    },
     calItems() { return this.cal.items.filter(i => !this.cal.onlyOpen || !i.checked); },
     calDays() {
       // 当月日历格：从当月第一天所在周的周一开始，补满整周

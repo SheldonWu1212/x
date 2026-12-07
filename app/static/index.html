@@ -17,8 +17,13 @@
     </div>
   </header>
   <div v-if="statusLoaded && status.version !== appVersion" class="banner no-print">
-    后台程序还是旧版本（{{ status.version || '1.4 以前' }}），新功能不会生效，保存时新字段也会丢失。
-    请双击平台文件夹里的 <b>stop.bat</b>，再双击桌面图标重新打开。
+    <template v-if="backendNewer">
+      网页显示的是浏览器缓存的旧版本（{{ appVersion }}），平台已更新到 {{ status.version }}。请按 <b>Ctrl + F5</b> 强制刷新。
+    </template>
+    <template v-else>
+      后台程序还是旧版本（{{ status.version || '1.4 以前' }}），新功能不会生效，保存时新字段也会丢失。
+      请双击平台文件夹里的 <b>stop.bat</b>，再双击桌面图标重新打开。
+    </template>
   </div>
 
   <!-- ============ 列表 ============ -->

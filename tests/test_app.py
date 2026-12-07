@@ -232,3 +232,8 @@ def test_upgrade_keeps_existing_data():
         assert db.get_checks() == {}
     finally:
         db.DB_PATH = saved
+
+
+def test_pages_not_cached_by_browser():
+    assert client.get("/app.js").headers["cache-control"] == "no-cache"
+    assert client.get("/").headers["cache-control"] == "no-cache"

@@ -17,6 +17,15 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 app = FastAPI(title="通知单与专项计划录入平台")
+
+
+@app.middleware("http")
+async def no_browser_cache(request, call_next):
+    """网页文件每次都向服务器确认是否有新版本，避免更新后浏览器还显示旧页面。"""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 db.init()
 
 
