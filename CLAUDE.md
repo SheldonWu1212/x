@@ -16,6 +16,9 @@
 - `app/schema.py`：单据字段定义（识别 JSON Schema 与存储共用）、`normalize()`、专项计划编号自动加前缀 Z（`format_doc_no`）。
 - `app/extract.py`：文件预处理（图片摆正压缩、Word/Excel 文本提取、PDF）+ 识别服务。`provider()` 按 `RECOGNIZER` 或已配置的 Key 选择 DeepSeek（OpenAI 兼容接口，默认模型 `deepseek-flash`，支持图片）或 Claude。
 - `app/ledger.py`：通知单清单 / 专项计划清单取数规则——生产数量取 `production_qty`（识别时提取 X箱/X包/X件，排除取样检测数量；旧记录回退到变更表数量或计划数量）；试验时间取负责部门含“造型”的步骤时间；需跟踪项取计划内容为清理/检验的步骤，通知单无计划内容列时取清理车间、质保室/质量室负责的步骤。
+- 跟踪点检日历：`ledger.tracking_items()` 生成跟踪项（日期取完成时间→开始时间→试验日期），点检记录存 `checks` 表，以 (doc_id, 环节|部门|内容 的哈希) 为键。
+- 列表排序：`db.sort_records()`，编号按数字部分自然排序，空编号排最后；参数 `sort=no_desc|no_asc|date_desc|date_asc`。
+- 数据库只做“新增表 / 新增字段”式升级（`CREATE TABLE IF NOT EXISTS`、读取时 `normalize()` 补字段），不得删改用户已有数据。
 - `app/db.py`：SQLite；`app/main.py`：FastAPI 接口与 Excel 导出；`app/static/`：Vue 3 单页（Vue 已放在 vendor，内网可用）。
 
 ## 约定

@@ -1,6 +1,6 @@
 const { createApp } = Vue;
 
-const APP_VERSION = '1.5.1'; // 与 app/__init__.py 的 VERSION 保持一致
+const APP_VERSION = '1.6.0'; // 与 app/__init__.py 的 VERSION 保持一致
 const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
@@ -39,8 +39,18 @@ const RowTable = {
   },
 };
 
+const TrackingList = {
+  template: '#tracking-list',
+  props: { items: Array, today: String, showDate: Boolean },
+  emits: ['toggle', 'note', 'open'],
+};
+
+function ymd(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 createApp({
-  components: { RowTable },
+  components: { RowTable, TrackingList },
   data() {
     return {
       view: 'list',
@@ -50,7 +60,9 @@ createApp({
       docs: [],
       listTab: 'all',
       ledgerRows: [],
-      filters: { q: '', doc_type: '', date_from: '', date_to: '' },
+      filters: { q: '', doc_type: '', date_from: '', date_to: '', sort: 'no_desc' },
+      today: ymd(new Date()),
+      cal: { month: ymd(new Date()).slice(0, 7), selected: ymd(new Date()), type: '', onlyOpen: false, items: [] },
       // 编辑
       editingId: null,
       doc: null,
@@ -113,6 +125,30 @@ createApp({
     },
   },
   computed: {
+    calItems() { return this.cal.items.filter(i => !this.cal.onlyOpen || !i.checked); },
+    calDays() {
+      // 当月日历格：从当月第一天所在周的周一开始，补满整周
+      const [y, m] = this.cal.month.split('-').map(Number);
+      const first = new Date(y, m - 1, 1);
+      const start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));
+      const last = new Date(y, m, 0);
+      const end = new Date(last); end.setDate(last.getDate() + (7 - ((last.getDay() + 6) % 7) - 1));
+      const byDate = {};
+      for (const it of this.calItems) if (it.date) (byDate[it.date] = byDate[it.date] || []).push(it);
+      const days = [];
+      for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+        const key = ymd(d);
+        days.push({ date: key, inMonth: d.getMonth() === m - 1, items: byDate[key] || [] });
+      }
+      return days;
+    },
+    calStats() {
+      const inMonth = this.cal.items.filter(i => i.date && i.date.startsWith(this.cal.month));
+      return { total: inMonth.length, done: inMonth.filter(i => i.checked).length };
+    },
+    calOverdue() { return this.cal.items.filter(i => !i.checked && i.date && i.date < this.today); },
+    calUndated() { return this.calItems.filter(i => !i.date); },
+    selectedItems() { return this.calItems.filter(i => i.date === this.cal.selected); },
     currentFile() { return this.files[this.activeFile] || null; },
     exportUrl() {
       const p = this.queryParams();
@@ -123,7 +159,10 @@ createApp({
   },
   async mounted() {
     try { this.status = await api('/api/status'); this.statusLoaded = true; } catch (e) { /* 忽略 */ }
-    try { const t = localStorage.getItem('listTab'); if (['all', 'notice', 'plan'].includes(t)) this.listTab = t; } catch (e) { /* 忽略 */ }
+    try {
+      const t = localStorage.getItem('listTab'); if (['all', 'notice', 'plan', 'calendar'].includes(t)) this.listTab = t;
+      const s = localStorage.getItem('sort'); if (s) this.filters.sort = s;
+    } catch (e) { /* 忽略 */ }
     window.addEventListener('hashchange', this.route);
     window.addEventListener('beforeunload', e => {
       if (this.view === 'edit' && this.dirty()) { e.preventDefault(); e.returnValue = ''; }
@@ -170,7 +209,35 @@ createApp({
       try { localStorage.setItem('listTab', tab); } catch (e) { /* 忽略 */ }
       this.load();
     },
+    saveSort() { try { localStorage.setItem('sort', this.filters.sort); } catch (e) { /* 忽略 */ } },
+
+    // ---------- 跟踪点检日历 ----------
+    async loadCalendar() {
+      const p = new URLSearchParams();
+      if (this.cal.type) p.set('doc_type', this.cal.type);
+      try { this.cal.items = await api('/api/tracking?' + p); } catch (e) { this.notify('加载失败：' + e.message); }
+    },
+    shiftMonth(n) {
+      const [y, m] = this.cal.month.split('-').map(Number);
+      const d = new Date(y, m - 1 + n, 1);
+      this.cal.month = ymd(d).slice(0, 7);
+      this.cal.selected = this.today.startsWith(this.cal.month) ? this.today : ymd(d);
+    },
+    goToday() { this.cal.month = this.today.slice(0, 7); this.cal.selected = this.today; },
+    isLate(it) { return !it.checked && it.date && it.date < this.today; },
+    chipTitle(it) { return `${it.doc_no} ${it.title}\n${it.category}：${it.content}` + (it.checked ? `\n已点检 ${it.checked_at}` : ''); },
+    async postCheck(it, checked, note) {
+      try {
+        const r = await api('/api/tracking/check', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ doc_id: it.doc_id, key: it.key, checked, note }) });
+        Object.assign(it, r);
+      } catch (e) { this.notify('点检保存失败：' + e.message); }
+    },
+    toggleCheck(it, checked) { this.postCheck(it, checked, it.note); },
+    saveNote(it, note) { this.postCheck(it, it.checked, note).then(() => this.notify('已保存点检记录')); },
+
     async load() {
+      if (this.listTab === 'calendar') return this.loadCalendar();
       const p = this.queryParams();
       try {
         if (this.listTab === 'all') this.docs = await api('/api/documents?' + p);

@@ -93,8 +93,44 @@ def row(doc: dict) -> dict:
     }
 
 
-def rows(docs: list[dict]) -> list[dict]:
-    out = [row(doc) for doc in docs]
-    # 按试验时间倒序，没有试验时间的排在最后
-    out.sort(key=lambda r: r["trial_date"] or "", reverse=True)
-    return out
+def rows(docs: list[dict], sort: str = "no_desc") -> list[dict]:
+    from .db import sort_records
+    # 日期排序按试验时间
+    return sort_records([row(doc) for doc in docs], sort, date=lambda r: r["trial_date"])
+
+
+# ---------- 跟踪点检日历 ----------
+
+def item_key(step: dict) -> str:
+    """跟踪项标识：由环节、部门、内容生成，单据其他内容修改不影响点检记录。"""
+    import hashlib
+    raw = f"{step['phase'].strip()}|{step['dept'].strip()}|{step['content'].strip()}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def tracking_items(docs: list[dict], checks: dict) -> list[dict]:
+    """每个需跟踪项一条：日期取该项的完成时间，其次开始时间；都没有时用试验日期。"""
+    items = []
+    for doc in docs:
+        d = doc["data"]
+        trial = trial_date(d).split(" ~ ")[0]
+        for s in tracking_steps(d):
+            end, start = s["end"].strip(), s["start"].strip()
+            if DATE_RE.match(end):
+                date, source = end, "计划"
+            elif DATE_RE.match(start):
+                date, source = start, "计划"
+            elif trial:
+                date, source = trial, "试验日期"
+            else:
+                date, source = "", ""
+            key = item_key(s)
+            chk = checks.get((doc["id"], key), {"checked": False, "checked_at": "", "note": ""})
+            items.append({
+                "doc_id": doc["id"], "doc_type": d["doc_type"], "doc_no": d["doc_no"], "title": d["title"],
+                "product": d["product"], "category": s["phase"].strip() or s["dept"].strip() or "跟踪",
+                "dept": s["dept"].strip(), "content": s["content"].strip(),
+                "date": date, "date_source": source, "key": key, **chk,
+            })
+    items.sort(key=lambda i: (i["date"] or "9999", i["doc_no"]))
+    return items

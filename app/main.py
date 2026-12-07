@@ -101,8 +101,8 @@ def get_file(file_id: str, download: bool = False, name: str = ""):
 
 
 @app.get("/api/documents")
-def list_documents(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = ""):
-    return db.search(q, doc_type, date_from, date_to)
+def list_documents(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = "", sort: str = "no_desc"):
+    return db.search(q, doc_type, date_from, date_to, sort)
 
 
 @app.get("/api/documents/{doc_id}")
@@ -156,11 +156,11 @@ def check_no(doc_no: str, doc_type: str = "", exclude_id: int | None = None):
 
 
 @app.get("/api/export")
-def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = ""):
+def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = "", sort: str = "no_desc"):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
 
-    docs = db.search(q, doc_type, date_from, date_to)
+    docs = db.search(q, doc_type, date_from, date_to, sort)
     wb = Workbook()
     sheets = {
         "单据汇总": ["类型", "编号", "名称", "日期", "产品/件号", "生产数量", "目的", "试用要求/说明", "数量", "状态",
@@ -214,18 +214,18 @@ def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
 
 
 @app.get("/api/ledger")
-def get_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", date_to: str = ""):
+def get_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", date_to: str = "", sort: str = "no_desc"):
     if doc_type not in DOC_TYPES:
         raise HTTPException(400, "类型错误")
-    return ledger.rows(db.search(q, doc_type, date_from, date_to))
+    return ledger.rows(db.search(q, doc_type, date_from, date_to), sort)
 
 
 @app.get("/api/ledger/export")
-def export_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", date_to: str = ""):
+def export_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", date_to: str = "", sort: str = "no_desc"):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-    rows = get_ledger(doc_type, q, date_from, date_to)
+    rows = get_ledger(doc_type, q, date_from, date_to, sort)
     name = f"{DOC_TYPES[doc_type]}清单"
     wb = Workbook()
     ws = wb.active
@@ -258,6 +258,25 @@ def export_ledger(doc_type: str = "notice", q: str = "", date_from: str = "", da
     return StreamingResponse(
         buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
+
+
+class CheckIn(BaseModel):
+    doc_id: int
+    key: str
+    checked: bool
+    note: str = ""
+
+
+@app.get("/api/tracking")
+def get_tracking(doc_type: str = ""):
+    return ledger.tracking_items(db.search(doc_type=doc_type), db.get_checks())
+
+
+@app.post("/api/tracking/check")
+def set_tracking_check(body: CheckIn):
+    if not db.get(body.doc_id):
+        raise HTTPException(404, "记录不存在")
+    return db.set_check(body.doc_id, body.key, body.checked, body.note.strip())
 
 
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

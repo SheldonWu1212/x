@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -29,6 +30,15 @@ def init():
         );
         CREATE INDEX IF NOT EXISTS idx_documents_date ON documents(date);
         CREATE INDEX IF NOT EXISTS idx_documents_no ON documents(doc_no);
+        -- 跟踪项点检记录（新增表，不影响已有单据数据）
+        CREATE TABLE IF NOT EXISTS checks (
+            doc_id      INTEGER NOT NULL,
+            item_key    TEXT NOT NULL,
+            checked     INTEGER NOT NULL DEFAULT 0,
+            checked_at  TEXT NOT NULL DEFAULT '',
+            note        TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (doc_id, item_key)
+        );
         """)
         # 历史专项计划编号补加前缀 Z
         from .schema import format_doc_no
@@ -111,10 +121,33 @@ def delete(doc_id: int) -> dict | None:
         doc = get(doc_id, conn)
         if doc:
             conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+            conn.execute("DELETE FROM checks WHERE doc_id=?", (doc_id,))
         return doc
 
 
-def search(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = "") -> list[dict]:
+SORTS = ("no_desc", "no_asc", "date_desc", "date_asc")
+
+
+def no_key(doc_no: str) -> tuple:
+    """编号自然排序：先比数字部分（20261104 < 20261110），再比前缀字母。"""
+    nums = tuple(int(n) for n in re.findall(r"\d+", doc_no or ""))
+    return (nums, (doc_no or "").upper())
+
+
+def sort_records(records: list[dict], sort: str = "no_desc", no=lambda r: r["doc_no"], date=lambda r: r["date"]) -> list[dict]:
+    """排序；编号或日期为空的记录始终排在最后。"""
+    if sort not in SORTS:
+        sort = "no_desc"
+    field, direction = sort.split("_")
+    getter = no if field == "no" else date
+    key = no_key if field == "no" else (lambda v: v or "")
+    filled = [r for r in records if (getter(r) or "").strip()]
+    empty = [r for r in records if not (getter(r) or "").strip()]
+    filled.sort(key=lambda r: key(getter(r)), reverse=(direction == "desc"))
+    return filled + empty
+
+
+def search(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = "", sort: str = "no_desc") -> list[dict]:
     sql = "SELECT * FROM documents WHERE 1=1"
     args: list = []
     if doc_type:
@@ -130,9 +163,9 @@ def search(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
         # data 中保存的是 ensure_ascii=False 的 JSON，可直接对中文做模糊匹配
         sql += " AND data LIKE ?"
         args.append(f"%{word}%")
-    sql += " ORDER BY date DESC, id DESC"
+    sql += " ORDER BY id DESC"
     with connect() as conn:
-        return [_row(r) for r in conn.execute(sql, args).fetchall()]
+        return sort_records([_row(r) for r in conn.execute(sql, args).fetchall()], sort)
 
 
 def find_by_no(doc_no: str, exclude_id: int | None = None) -> list[dict]:
@@ -147,3 +180,22 @@ def find_by_no(doc_no: str, exclude_id: int | None = None) -> list[dict]:
 def file_in_use(file_id: str) -> bool:
     with connect() as conn:
         return conn.execute("SELECT 1 FROM documents WHERE files LIKE ?", (f'%"{file_id}"%',)).fetchone() is not None
+
+
+def get_checks() -> dict:
+    with connect() as conn:
+        return {(r["doc_id"], r["item_key"]): {"checked": bool(r["checked"]), "checked_at": r["checked_at"], "note": r["note"]}
+                for r in conn.execute("SELECT * FROM checks").fetchall()}
+
+
+def set_check(doc_id: int, item_key: str, checked: bool, note: str) -> dict:
+    checked_at = _now() if checked else ""
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO checks (doc_id, item_key, checked, checked_at, note) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(doc_id, item_key) DO UPDATE SET checked=excluded.checked,"
+            " checked_at=CASE WHEN excluded.checked=checks.checked AND checks.checked=1 THEN checks.checked_at ELSE excluded.checked_at END,"
+            " note=excluded.note",
+            (doc_id, item_key, int(checked), checked_at, note))
+        r = conn.execute("SELECT * FROM checks WHERE doc_id=? AND item_key=?", (doc_id, item_key)).fetchone()
+        return {"checked": bool(r["checked"]), "checked_at": r["checked_at"], "note": r["note"]}

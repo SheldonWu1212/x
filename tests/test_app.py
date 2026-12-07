@@ -165,3 +165,70 @@ def test_frontend_and_backend_versions_match():
     js = open(os.path.join(os.path.dirname(__file__), "..", "app", "static", "app.js"), encoding="utf-8").read()
     assert re.search(r"const APP_VERSION = '([^']+)'", js).group(1) == VERSION
     assert client.get("/api/status").json()["version"] == VERSION
+
+
+def test_sort_by_doc_no():
+    from app.db import sort_records
+    recs = [{"doc_no": n, "date": ""} for n in ["T20261110", "Z20261104", "", "T20261102", "T2026112"]]
+    assert [r["doc_no"] for r in sort_records(recs, "no_asc")] == ["T2026112", "T20261102", "Z20261104", "T20261110", ""]
+    assert [r["doc_no"] for r in sort_records(recs, "no_desc")] == ["T20261110", "Z20261104", "T20261102", "T2026112", ""]
+    ids = []
+    for no in ["T3", "T10", "T2"]:
+        ids.append(client.post("/api/documents", json={"data": empty_document("notice") | {"doc_no": no}}).json()["id"])
+    got = [d["doc_no"] for d in client.get("/api/documents", params={"q": "T", "sort": "no_asc"}).json() if d["doc_no"] in ("T3", "T10", "T2")]
+    assert got == ["T2", "T3", "T10"]
+    for i in ids:
+        client.delete(f"/api/documents/{i}")
+
+
+def test_tracking_calendar_and_check():
+    step = lambda seq, phase, content, dept, s, e: {"seq": seq, "phase": phase, "content": content,
+                                                    "dept": dept, "start": s, "end": e, "note": ""}
+    plan = empty_document("plan") | {"doc_no": "Z1", "title": "计划", "steps": [
+        step("4", "造型-浇注", "浇注", "造型车间", "2026-12-01", "2026-12-01"),
+        step("5", "清理", "送2件至解剖", "清理车间", "2026-12-08", "2026-12-08"),
+        step("7", "检验", "出性能报告", "质保室", "", "")]}
+    rec = client.post("/api/documents", json={"data": plan}).json()
+    items = [i for i in client.get("/api/tracking").json() if i["doc_id"] == rec["id"]]
+    # 造型不是跟踪项；检验无日期时按试验日期，清理按计划日期
+    assert [(i["category"], i["date"], i["date_source"]) for i in items] == [
+        ("检验", "2026-12-01", "试验日期"), ("清理", "2026-12-08", "计划")]
+    it = items[1]
+    r = client.post("/api/tracking/check", json={"doc_id": rec["id"], "key": it["key"], "checked": True, "note": "合格"}).json()
+    assert r["checked"] and r["checked_at"] and r["note"] == "合格"
+    # 修改单据其他内容，点检记录保留
+    plan["title"] = "计划（改）"
+    client.put(f"/api/documents/{rec['id']}", json={"data": plan})
+    again = [i for i in client.get("/api/tracking").json() if i["doc_id"] == rec["id"] and i["key"] == it["key"]][0]
+    assert again["checked"] and again["note"] == "合格"
+    # 取消点检
+    assert not client.post("/api/tracking/check", json={"doc_id": rec["id"], "key": it["key"], "checked": False, "note": ""}).json()["checked"]
+    client.delete(f"/api/documents/{rec['id']}")
+
+
+def test_upgrade_keeps_existing_data():
+    """旧版本的数据库（没有 checks 表）升级后原有记录完好。"""
+    import sqlite3
+    import tempfile as _tf
+    from app import db
+    path = os.path.join(_tf.mkdtemp(), "records.db")
+    conn = sqlite3.connect(path)
+    conn.executescript("""CREATE TABLE documents (id INTEGER PRIMARY KEY AUTOINCREMENT, doc_type TEXT NOT NULL, doc_no TEXT,
+        title TEXT, date TEXT, product TEXT, data TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);""")
+    old = empty_document("notice") | {"doc_no": "T1", "title": "旧通知"}
+    old.pop("production_qty")
+    import json as _json
+    conn.execute("INSERT INTO documents (doc_type, doc_no, title, date, product, data, created_at, updated_at)"
+                 " VALUES ('notice','T1','旧通知','','',?,'x','x')", (_json.dumps(old, ensure_ascii=False),))
+    conn.commit(); conn.close()
+    saved = db.DB_PATH
+    try:
+        db.DB_PATH = path
+        db.init()
+        db.init()  # 重复启动也安全
+        docs = db.search()
+        assert len(docs) == 1 and docs[0]["title"] == "旧通知"
+        assert db.get_checks() == {}
+    finally:
+        db.DB_PATH = saved

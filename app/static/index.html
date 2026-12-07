@@ -27,8 +27,60 @@
       <button :class="{on: listTab === 'all'}" @click="setTab('all')">全部记录</button>
       <button :class="{on: listTab === 'notice'}" @click="setTab('notice')">通知单清单</button>
       <button :class="{on: listTab === 'plan'}" @click="setTab('plan')">专项计划清单</button>
+      <button :class="{on: listTab === 'calendar'}" @click="setTab('calendar')">跟踪点检日历</button>
     </div>
-    <div class="toolbar">
+
+    <!-- ============ 跟踪点检日历 ============ -->
+    <section v-if="listTab === 'calendar'" class="cal">
+      <div class="toolbar">
+        <button @click="shiftMonth(-1)">‹ 上月</button>
+        <strong class="cal-title">{{ cal.month.slice(0, 4) }} 年 {{ +cal.month.slice(5) }} 月</strong>
+        <button @click="shiftMonth(1)">下月 ›</button>
+        <button @click="goToday">今天</button>
+        <select v-model="cal.type" @change="loadCalendar">
+          <option value="">全部类型</option>
+          <option value="notice">通知单</option>
+          <option value="plan">专项计划</option>
+        </select>
+        <label class="chk"><input type="checkbox" v-model="cal.onlyOpen"> 只看未点检</label>
+        <span class="spacer"></span>
+        <span class="cal-stat">本月 {{ calStats.total }} 项 · 已点检 <b class="ok">{{ calStats.done }}</b> · 未点检 <b>{{ calStats.total - calStats.done }}</b>
+          <template v-if="calOverdue.length"> · 逾期 <b class="bad">{{ calOverdue.length }}</b></template></span>
+      </div>
+      <p class="hint">跟踪项来自各单据“清理”“检验”环节（通知单取清理车间、质保室/质量室的事项）；日期取该项的完成时间，其次开始时间，都没有时按试验日期。勾选即点检，再点一次可取消。</p>
+
+      <div class="cal-grid">
+        <div class="cal-head" v-for="w in ['一','二','三','四','五','六','日']" :key="w">周{{ w }}</div>
+        <div v-for="day in calDays" :key="day.date" class="cal-day"
+             :class="{out: !day.inMonth, today: day.date === today, sel: day.date === cal.selected, empty: !day.items.length}"
+             @click="cal.selected = day.date">
+          <div class="cal-date">{{ +day.date.slice(8) }}<span v-if="day.items.length" class="cal-count">{{ day.items.filter(i => !i.checked).length || '✓' }}</span></div>
+          <div v-for="it in day.items.slice(0, 4)" :key="it.doc_id + it.key" class="cal-chip"
+               :class="[it.doc_type, {done: it.checked, late: isLate(it)}]" :title="chipTitle(it)">
+            <input type="checkbox" :checked="it.checked" @click.stop @change="toggleCheck(it, $event.target.checked)">
+            <span>{{ it.doc_no || it.title }} · {{ it.category }}</span>
+          </div>
+          <div v-if="day.items.length > 4" class="cal-more">还有 {{ day.items.length - 4 }} 项…</div>
+        </div>
+      </div>
+
+      <div class="cal-panels">
+        <div class="cal-panel">
+          <h3>{{ cal.selected }} 的跟踪项（{{ selectedItems.length }}）</h3>
+          <tracking-list :items="selectedItems" :today="today" @toggle="toggleCheck" @note="saveNote" @open="openDoc"></tracking-list>
+        </div>
+        <div class="cal-panel" v-if="calOverdue.length">
+          <h3 class="bad">逾期未点检（{{ calOverdue.length }}）</h3>
+          <tracking-list :items="calOverdue" :today="today" show-date @toggle="toggleCheck" @note="saveNote" @open="openDoc"></tracking-list>
+        </div>
+        <div class="cal-panel" v-if="calUndated.length">
+          <h3>未排期（无日期，{{ calUndated.length }}）</h3>
+          <tracking-list :items="calUndated" :today="today" @toggle="toggleCheck" @note="saveNote" @open="openDoc"></tracking-list>
+        </div>
+      </div>
+    </section>
+
+    <div v-if="listTab !== 'calendar'" class="toolbar">
       <input class="search" v-model="filters.q" placeholder="搜索编号、名称、产品、元素、部门…" @keyup.enter="load">
       <select v-if="listTab === 'all'" v-model="filters.doc_type" @change="load">
         <option value="">全部类型</option>
@@ -37,13 +89,19 @@
       </select>
       <label class="range">日期 <input type="date" v-model="filters.date_from" @change="load">
         至 <input type="date" v-model="filters.date_to" @change="load"></label>
+      <select v-model="filters.sort" @change="saveSort(); load()" title="排序">
+        <option value="no_desc">编号 从大到小</option>
+        <option value="no_asc">编号 从小到大</option>
+        <option value="date_desc">{{ listTab === 'all' ? '日期' : '试验时间' }} 从新到旧</option>
+        <option value="date_asc">{{ listTab === 'all' ? '日期' : '试验时间' }} 从旧到新</option>
+      </select>
       <button @click="load">查询</button>
       <a class="btn" :href="exportUrl">{{ listTab === 'all' ? '导出 Excel' : '导出' + typeName(listTab) + '清单' }}</a>
       <span class="spacer"></span>
       <button class="primary" @click="newDoc">＋ 新建录入</button>
     </div>
 
-    <template v-if="listTab !== 'all'">
+    <template v-if="listTab === 'notice' || listTab === 'plan'">
       <p class="hint">试验时间取负责部门为“造型车间”的时间；需跟踪项取“清理”“检验”环节（通知单取清理车间、质保室/质量室负责的事项）。如需调整，请编辑对应单据的{{ listTab === 'plan' ? '工作计划' : '具体要求' }}。</p>
       <table class="list ledger">
         <thead><tr><th>序号</th><th>编号</th><th>名称</th><th>产品件号</th><th>生产数量</th><th>{{ listTab === 'plan' ? '试验目的' : '通知目的' }}</th><th>试验时间</th><th>需跟踪项</th></tr></thead>
@@ -63,7 +121,7 @@
       </table>
     </template>
 
-    <table v-else class="list">
+    <table v-else-if="listTab === 'all'" class="list">
       <thead><tr><th>类型</th><th>编号</th><th>名称</th><th>日期</th><th>产品/件号</th><th>摘要</th><th>原件</th><th></th></tr></thead>
       <tbody>
         <tr v-for="d in docs" :key="d.id" @click="openDoc(d.id)">
@@ -285,6 +343,30 @@
       </tbody>
     </table>
     <button class="add" @click="insert(rows.length)">＋ 添加一行</button>
+  </div>
+</script>
+
+<script type="text/x-template" id="tracking-list">
+  <div class="tl">
+    <div v-if="!items.length" class="tl-empty">没有跟踪项</div>
+    <div v-for="it in items" :key="it.doc_id + it.key" class="tl-item" :class="{done: it.checked, late: !it.checked && it.date && it.date < today}">
+      <label class="tl-check"><input type="checkbox" :checked="it.checked" @change="$emit('toggle', it, $event.target.checked)"> {{ it.checked ? '已点检' : '点检' }}</label>
+      <div class="tl-body">
+        <div class="tl-head">
+          <span class="tag" :class="it.doc_type">{{ it.doc_type === 'plan' ? '专项计划' : '通知单' }}</span>
+          <a href="#" @click.prevent="$emit('open', it.doc_id)" class="mono">{{ it.doc_no }}</a>
+          <span>{{ it.title }}</span>
+          <span class="tl-cat">{{ it.category }}<template v-if="it.dept && it.dept !== it.category"> · {{ it.dept }}</template></span>
+          <span v-if="showDate" class="mono tl-date">{{ it.date }}</span>
+          <span v-if="it.date_source === '试验日期'" class="tl-src">（按试验日期）</span>
+        </div>
+        <div class="tl-content">{{ it.content }}</div>
+        <div class="tl-foot">
+          <input class="tl-note" :value="it.note" placeholder="点检记录 / 结果（可选，离开输入框自动保存）" @change="$emit('note', it, $event.target.value)">
+          <span v-if="it.checked" class="tl-time">{{ it.checked_at }}</span>
+        </div>
+      </div>
+    </div>
   </div>
 </script>
 
