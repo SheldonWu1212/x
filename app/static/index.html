@@ -103,6 +103,7 @@
       <button @click="load">查询</button>
       <a class="btn" :href="exportUrl">{{ listTab === 'all' ? '导出 Excel' : '导出' + typeName(listTab) + '清单' }}</a>
       <span class="spacer"></span>
+      <button class="primary" @click="openBatch">批量录入</button>
       <button class="primary" @click="newDoc">＋ 新建录入</button>
     </div>
 
@@ -131,9 +132,9 @@
       <tbody>
         <tr v-for="d in docs" :key="d.id" @click="openDoc(d.id)">
           <td><span class="tag" :class="d.doc_type">{{ typeName(d.doc_type) }}</span></td>
-          <td class="mono">{{ d.doc_no }}</td>
+          <td class="mono nowrap">{{ d.doc_no }}</td>
           <td>{{ d.title }}</td>
-          <td class="mono">{{ d.date }}</td>
+          <td class="mono nowrap">{{ d.date }}</td>
           <td>{{ d.product }}</td>
           <td class="summary">{{ summary(d.data) }}</td>
           <td>{{ d.files.length || '' }}</td>
@@ -143,6 +144,117 @@
           </td>
         </tr>
         <tr v-if="!docs.length"><td colspan="8" class="empty">暂无记录，点击右上角“新建录入”上传通知单或专项计划</td></tr>
+      </tbody>
+    </table>
+  </main>
+
+  <!-- ============ 批量录入 ============ -->
+  <main v-else-if="view === 'batch'" class="page batch">
+    <div class="toolbar">
+      <button @click="goList">← 返回列表</button>
+      <strong>批量录入</strong>
+      <label class="chk"><input type="checkbox" v-model="batchAutoSave"> 识别后自动保存为独立单据（编号重复时暂停待确认）</label>
+      <span class="spacer"></span>
+      <button v-if="batchStats.saved" :disabled="batchRunning" @click="clearBatchSaved">清空已保存</button>
+      <button v-if="batchReadyCount" class="primary" :disabled="batchSavingAll" @click="saveAllBatch">
+        {{ batchSavingAll ? '保存中…' : '一键保存全部 (' + batchReadyCount + ')' }}
+      </button>
+    </div>
+
+    <div v-if="!status.recognition" class="note warn">
+      服务器未配置识别服务，无法批量自动识别。请先配置 API Key，或返回使用“新建录入”手工录入。
+    </div>
+
+    <div class="drop batch-drop" :class="{over: batchDragOver, busy: batchRunning}"
+         @dragover.prevent="batchDragOver = true" @dragleave="batchDragOver = false" @drop.prevent="onBatchDrop"
+         @click="$refs.batchFileInput.click()" tabindex="0" @paste="onBatchPaste">
+      <input ref="batchFileInput" type="file" multiple hidden
+             accept="image/*,.pdf,.docx,.xlsx,.xlsm,.txt" @change="onBatchPick">
+      <div class="drop-title">拖入 / 点击选择多个文件 / Ctrl+V 粘贴</div>
+      <div>扫描件、手机照片、PDF、Word(.docx)、Excel(.xlsx)</div>
+      <small>每个文件将自动判断为“通知单”或“专项计划”，并保存为一份独立单据（同一份单据有多页请使用“新建录入”）</small>
+    </div>
+
+    <div v-if="batchItems.length" class="batch-bar">
+      <span>共 <b>{{ batchStats.total }}</b> 个文件</span>
+      <span v-if="batchStats.recognizing || batchStats.queued">· 进行中 <b>{{ batchStats.recognizing }}</b> / 排队 <b>{{ batchStats.queued }}</b></span>
+      <span>· 已保存 <b class="ok">{{ batchStats.saved }}</b></span>
+      <span v-if="batchStats.pending">· 待确认 <b class="warn">{{ batchStats.pending }}</b></span>
+      <span v-if="batchStats.error">· 失败 <b class="bad">{{ batchStats.error }}</b></span>
+    </div>
+
+    <table v-if="batchItems.length" class="list batch-list">
+      <thead>
+        <tr>
+          <th>文件</th>
+          <th>状态</th>
+          <th>单据类型</th>
+          <th>编号</th>
+          <th>名称</th>
+          <th>日期</th>
+          <th>提示</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="it in batchItems" :key="it.uid" class="batch-row">
+          <td class="batch-file" :title="it.name">{{ it.name }}</td>
+          <td class="nowrap">
+            <span class="bstate" :class="it.status">{{ batchStatusLabel(it.status) }}</span>
+          </td>
+          <td class="nowrap">
+            <template v-if="it.data">
+              <span v-if="it.status === 'saved'" class="tag" :class="it.data.doc_type">{{ typeName(it.data.doc_type) }}</span>
+              <select v-else v-model="it.data.doc_type" @change="onBatchTypeChange(it)" class="batch-type">
+                <option value="notice">通知单</option>
+                <option value="plan">专项计划</option>
+              </select>
+            </template>
+            <span v-else class="muted">—</span>
+          </td>
+          <td class="mono">
+            <template v-if="it.data">
+              <span v-if="it.status === 'saved'">{{ it.data.doc_no || '—' }}</span>
+              <input v-else v-model="it.data.doc_no" class="mono batch-in" placeholder="编号" @blur="checkBatchNo(it)">
+            </template>
+            <span v-else class="muted">—</span>
+          </td>
+          <td>
+            <template v-if="it.data">
+              <span v-if="it.status === 'saved'">{{ it.data.title || '—' }}</span>
+              <input v-else v-model="it.data.title" class="batch-in" placeholder="名称">
+            </template>
+            <span v-else class="muted">—</span>
+          </td>
+          <td class="mono nowrap">{{ it.data ? (it.data.date || '—') : '—' }}</td>
+          <td class="batch-hint">
+            <div v-if="it.error" class="bad">{{ it.error }}</div>
+            <div v-if="it.duplicates.length" class="warn">
+              编号已存在：
+              <a v-for="d in it.duplicates" :key="d.id" href="#" @click.prevent="openDoc(d.id)">{{ d.title || ('#' + d.id) }}</a>
+            </div>
+            <div v-if="it.data && it.data.uncertain && it.data.uncertain.length" class="warn">
+              {{ it.data.uncertain.length }} 项识别不确定，建议点“编辑”核对
+            </div>
+          </td>
+          <td class="actions nowrap">
+            <template v-if="it.status === 'saved'">
+              <button class="link" @click="openDoc(it.docId)">编辑</button>
+              <button class="link" @click="viewDoc(it.docId)">查看</button>
+            </template>
+            <template v-else-if="it.status === 'ready' || it.status === 'duplicate'">
+              <button class="link" :disabled="it.saving" @click="saveBatchItem(it)">{{ it.saving ? '保存中…' : (it.status === 'duplicate' ? '仍要保存' : '保存') }}</button>
+              <button class="link danger" @click="removeBatchItem(it)">移除</button>
+            </template>
+            <template v-else-if="it.status === 'error'">
+              <button class="link" @click="retryBatchItem(it)">重试</button>
+              <button class="link danger" @click="removeBatchItem(it)">移除</button>
+            </template>
+            <template v-else-if="it.status === 'queued'">
+              <button class="link danger" @click="removeBatchItem(it)">移除</button>
+            </template>
+          </td>
+        </tr>
       </tbody>
     </table>
   </main>

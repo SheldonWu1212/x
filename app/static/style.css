@@ -191,3 +191,24 @@ table.list { width: 100%; border-collapse: collapse; background: var(--panel); b
   .cal-more { display: none; }
   .cal-head { font-size: 12px; padding: 4px 0; }
 }
+
+/* 批量录入 */
+.batch-drop { padding: 26px 18px; margin-bottom: 12px; }
+.batch-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+.batch-bar .ok { color: var(--ok); }
+.batch-bar .warn { color: var(--warn); }
+.batch-bar .bad { color: var(--err); }
+.batch-list tbody tr { cursor: default; }
+.batch-file { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.batch-type { width: auto; padding: 3px 6px; font-size: 13px; }
+.batch-in { padding: 3px 6px; font-size: 13px; min-width: 110px; }
+.batch-hint { font-size: 12px; min-width: 160px; }
+.batch-hint .bad { color: var(--err); }
+.batch-hint .warn { color: var(--warn); }
+.muted { color: var(--muted); }
+.bstate { font-size: 12px; padding: 2px 8px; border-radius: 10px; display: inline-block; }
+.bstate.queued { background: #eef1f5; color: var(--muted); }
+.bstate.recognizing { background: var(--accent-weak); color: var(--accent); }
+.bstate.ready, .bstate.duplicate { background: var(--warn-bg); color: var(--warn); }
+.bstate.saved { background: var(--ok-bg); color: var(--ok); }
+.bstate.error { background: var(--err-bg); color: var(--err); }

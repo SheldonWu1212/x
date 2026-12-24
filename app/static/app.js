@@ -1,6 +1,6 @@
 const { createApp } = Vue;
 
-const APP_VERSION = '1.6.1'; // 与 app/__init__.py 的 VERSION 保持一致
+const APP_VERSION = '1.7.0'; // 与 app/__init__.py 的 VERSION 保持一致
 const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
@@ -77,6 +77,13 @@ createApp({
       duplicates: [],
       message: null,
       saving: false,
+      // 批量录入
+      batchItems: [],
+      batchAutoSave: true,
+      batchDragOver: false,
+      batchSavingAll: false,
+      batchActive: 0,
+      batchSeq: 0,
       printDoc: null,
       toast: '',
       cols: {
@@ -156,6 +163,19 @@ createApp({
     calUndated() { return this.calItems.filter(i => !i.date); },
     selectedItems() { return this.calItems.filter(i => i.date === this.cal.selected); },
     currentFile() { return this.files[this.activeFile] || null; },
+    batchRunning() { return this.batchItems.some(i => i.status === 'queued' || i.status === 'recognizing'); },
+    batchReadyCount() { return this.batchItems.filter(i => i.status === 'ready' || i.status === 'duplicate').length; },
+    batchStats() {
+      const s = { total: this.batchItems.length, queued: 0, recognizing: 0, saved: 0, pending: 0, error: 0 };
+      for (const it of this.batchItems) {
+        if (it.status === 'queued') s.queued++;
+        else if (it.status === 'recognizing') s.recognizing++;
+        else if (it.status === 'saved') s.saved++;
+        else if (it.status === 'ready' || it.status === 'duplicate') s.pending++;
+        else if (it.status === 'error') s.error++;
+      }
+      return s;
+    },
     exportUrl() {
       const p = this.queryParams();
       if (this.listTab === 'all') return '/api/export?' + p;
@@ -171,7 +191,9 @@ createApp({
     } catch (e) { /* 忽略 */ }
     window.addEventListener('hashchange', this.route);
     window.addEventListener('beforeunload', e => {
-      if (this.view === 'edit' && this.dirty()) { e.preventDefault(); e.returnValue = ''; }
+      if ((this.view === 'edit' && this.dirty()) || (this.view === 'batch' && (this.batchRunning || this.batchReadyCount > 0))) {
+        e.preventDefault(); e.returnValue = '';
+      }
     });
     this.route();
   },
@@ -195,13 +217,20 @@ createApp({
       if ((m = h.match(/^edit\/(\d+)$/))) return this.loadEdit(+m[1]);
       if ((m = h.match(/^view\/(\d+)$/))) return this.loadPrint(+m[1]);
       if (h === 'new') return this.startNew();
+      if (h === 'batch') { this.view = 'batch'; return; }
       this.view = 'list';
       this.load();
     },
-    confirmLeave() { return !(this.view === 'edit' && this.dirty()) || confirm('当前录入内容尚未保存，确定离开？'); },
+    confirmLeave() {
+      if (this.view === 'edit' && this.dirty()) return confirm('当前录入内容尚未保存，确定离开？');
+      if (this.view === 'batch' && this.batchRunning) return confirm('还有文件正在识别中，确定离开当前页面？');
+      if (this.view === 'batch' && this.batchReadyCount > 0) return confirm(`还有 ${this.batchReadyCount} 份已识别单据未保存，确定离开？`);
+      return true;
+    },
     goList() { if (this.confirmLeave()) { this._snapshot = null; location.hash = ''; } },
     newDoc() { location.hash = 'new'; },
-    openDoc(id) { if (this.view !== 'edit' || this.confirmLeave()) { this._snapshot = null; location.hash = 'edit/' + id; } },
+    openBatch() { location.hash = 'batch'; },
+    openDoc(id) { if ((this.view !== 'edit' && this.view !== 'batch') || this.confirmLeave()) { this._snapshot = null; location.hash = 'edit/' + id; } },
     viewDoc(id) { if (this.confirmLeave()) { this._snapshot = null; location.hash = 'view/' + id; } },
 
     // ---------- 列表 ----------
@@ -361,13 +390,157 @@ createApp({
         const rec = await api(this.editingId ? '/api/documents/' + this.editingId : '/api/documents', opts);
         this.doc = rec.data;
         this.files = rec.files;
-        this.snapshot();
-        this.notify('已保存');
-        if (!this.editingId) { this.editingId = rec.id; history.replaceState(null, '', '#edit/' + rec.id); }
+        this._snapshot = null;
         this.message = null;
+        this.notify('已保存');
+        location.hash = '';
       } catch (e) {
         this.message = { kind: 'error', text: '保存失败：' + e.message };
       } finally { this.saving = false; }
+    },
+
+    // ---------- 批量录入 ----------
+    batchStatusLabel(s) {
+      return { queued: '排队中', recognizing: '识别中…', ready: '待保存', duplicate: '编号重复', saved: '已保存', error: '失败' }[s] || s;
+    },
+    onBatchPick(e) { this.enqueueBatch([...e.target.files]); e.target.value = ''; },
+    onBatchDrop(e) { this.batchDragOver = false; this.enqueueBatch([...e.dataTransfer.files]); },
+    onBatchPaste(e) {
+      const items = [...(e.clipboardData?.files || [])];
+      if (items.length) this.enqueueBatch(items.map((f, i) =>
+        new File([f], f.name && f.name !== 'image.png' ? f.name : `粘贴图片_${Date.now()}_${i}.png`, { type: f.type })));
+    },
+    enqueueBatch(list) {
+      if (!list.length) return;
+      if (!this.status.recognition) { this.notify('未配置识别服务，无法批量自动识别'); return; }
+      for (const file of list) {
+        this.batchItems.push({
+          uid: ++this.batchSeq,
+          file,
+          name: file.name,
+          status: 'queued',
+          data: null,
+          files: [],
+          duplicates: [],
+          error: '',
+          docId: null,
+          saving: false,
+        });
+      }
+      this.runBatchQueue();
+    },
+    runBatchQueue() {
+      const MAX_CONCURRENT = 2;
+      while (this.batchActive < MAX_CONCURRENT) {
+        const next = this.batchItems.find(i => i.status === 'queued');
+        if (!next) break;
+        this.processBatchItem(next);
+      }
+    },
+    async processBatchItem(it) {
+      it.status = 'recognizing';
+      it.error = '';
+      this.batchActive++;
+      try {
+        const fd = new FormData();
+        fd.append('files', it.file);
+        fd.append('doc_type', 'auto');
+        const res = await api('/api/recognize', { method: 'POST', body: fd });
+        it.files = res.files || [];
+        if (res.error) {
+          it.status = 'error';
+          it.error = res.error;
+          return;
+        }
+        it.data = res.data;
+        it.duplicates = res.duplicates || [];
+        const hasKey = (it.data.doc_no || '').trim() || (it.data.title || '').trim();
+        if (it.duplicates.length) {
+          it.status = 'duplicate';
+        } else if (!hasKey) {
+          it.status = 'ready';
+          it.error = '未识别到编号和名称，请补充后保存';
+        } else if (this.batchAutoSave) {
+          await this.saveBatchItem(it, true);
+        } else {
+          it.status = 'ready';
+        }
+      } catch (e) {
+        it.status = 'error';
+        it.error = e.message;
+      } finally {
+        this.batchActive--;
+        this.runBatchQueue();
+      }
+    },
+    onBatchTypeChange(it) {
+      if (!it.data) return;
+      const no = (it.data.doc_no || '').trim();
+      if (it.data.doc_type === 'plan' && no) it.data.doc_no = 'Z' + no.replace(/^[zZ]/, '');
+      this.checkBatchNo(it);
+    },
+    async checkBatchNo(it) {
+      if (!it.data) return;
+      const no = (it.data.doc_no || '').trim();
+      if (!no) { it.duplicates = []; if (it.status === 'duplicate') it.status = 'ready'; return; }
+      try {
+        const p = new URLSearchParams({ doc_no: no, doc_type: it.data.doc_type });
+        it.duplicates = await api('/api/check-no?' + p);
+        if (it.status === 'ready' && it.duplicates.length) it.status = 'duplicate';
+        else if (it.status === 'duplicate' && !it.duplicates.length) it.status = 'ready';
+      } catch (e) { /* 忽略 */ }
+    },
+    async saveBatchItem(it, silent = false) {
+      if (!it.data || it.saving) return false;
+      if (!(it.data.doc_no || '').trim() && !(it.data.title || '').trim()) {
+        it.error = '编号和名称至少填写一项';
+        return false;
+      }
+      it.saving = true;
+      it.error = '';
+      try {
+        const rec = await api('/api/documents', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: it.data, files: it.files }),
+        });
+        it.docId = rec.id;
+        it.data = rec.data;
+        it.files = rec.files;
+        it.duplicates = [];
+        it.status = 'saved';
+        if (!silent) this.notify(`已保存：${rec.doc_no || rec.title}`);
+        return true;
+      } catch (e) {
+        it.error = '保存失败：' + e.message;
+        if (it.status === 'recognizing') it.status = 'ready';
+        return false;
+      } finally {
+        it.saving = false;
+      }
+    },
+    async saveAllBatch() {
+      const targets = this.batchItems.filter(i => i.status === 'ready' || i.status === 'duplicate');
+      if (!targets.length) return;
+      this.batchSavingAll = true;
+      let ok = 0;
+      for (const it of targets) {
+        if (await this.saveBatchItem(it, true)) ok++;
+      }
+      this.batchSavingAll = false;
+      this.notify(`已保存 ${ok} / ${targets.length} 份单据`);
+    },
+    retryBatchItem(it) {
+      it.status = 'queued';
+      it.error = '';
+      this.runBatchQueue();
+    },
+    removeBatchItem(it) {
+      const idx = this.batchItems.indexOf(it);
+      if (idx >= 0) this.batchItems.splice(idx, 1);
+    },
+    clearBatchSaved() {
+      this.batchItems = this.batchItems.filter(i => i.status !== 'saved');
     },
   },
 }).mount('#app');

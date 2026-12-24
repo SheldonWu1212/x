@@ -226,13 +226,15 @@ def file_to_blocks(f: UploadedFile) -> list[dict]:
 
 # ---------- 调用识别服务 ----------
 
-def _user_prompt(n_files: int, doc_type_hint: str) -> str:
+def _user_prompt(files: list[UploadedFile], doc_type_hint: str) -> str:
     hint = {
-        "notice": "这是一份通知单。",
-        "plan": "这是一份专项计划。",
-    }.get(doc_type_hint, "请先判断这是通知单还是专项计划。")
-    pages = "以上材料属于同一份单据（可能是多页）。" if n_files > 1 else ""
-    return f"{pages}{hint}请按规则完整转录为 JSON。"
+        "notice": "这是一份通知单（doc_type 填 notice）。",
+        "plan": "这是一份专项计划（doc_type 填 plan）。",
+    }.get(doc_type_hint, "请先根据单据版式、标题和字段判断这是通知单（notice）还是专项计划（plan），再填入 doc_type。")
+    pages = "以上材料属于同一份单据（可能是多页）。" if len(files) > 1 else ""
+    names = "、".join(f.filename for f in files if f.filename)
+    name_hint = f"文件名：{names}（仅供参考，以单据正文为准）。" if names else ""
+    return f"{pages}{name_hint}{hint}请按规则完整转录为 JSON。"
 
 
 def recognize(files: list[UploadedFile], doc_type_hint: str = "auto") -> dict:
@@ -245,7 +247,7 @@ def recognize(files: list[UploadedFile], doc_type_hint: str = "auto") -> dict:
     content: list[dict] = []
     for f in files:
         content.extend(file_to_blocks(f))
-    content.append({"type": "text", "text": _user_prompt(len(files), doc_type_hint)})
+    content.append({"type": "text", "text": _user_prompt(files, doc_type_hint)})
 
     text = _call_deepseek(content) if which == "deepseek" else _call_claude(content)
     try:

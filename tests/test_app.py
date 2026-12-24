@@ -237,3 +237,37 @@ def test_upgrade_keeps_existing_data():
 def test_pages_not_cached_by_browser():
     assert client.get("/app.js").headers["cache-control"] == "no-cache"
     assert client.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_batch_auto_recognize_independent_docs(monkeypatch):
+    plan_doc = empty_document("plan") | {"doc_no": "20261201", "title": "P05缸盖试验计划", "date": "2026-12-01"}
+    prompts = []
+
+    def fake_create(**kwargs):
+        text_block = next(b["text"] for b in kwargs["messages"][0]["content"] if b["type"] == "text")
+        prompts.append(text_block)
+        payload = plan_doc if "20261201_专项计划.png" in text_block else NOTICE
+        return SimpleNamespace(stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text=json.dumps(payload, ensure_ascii=False))])
+
+    messages = SimpleNamespace(create=fake_create)
+    fake_client = SimpleNamespace(messages=messages, beta=SimpleNamespace(messages=messages))
+    monkeypatch.setattr(extract.anthropic, "Anthropic", lambda **kw: fake_client)
+
+    buf = io.BytesIO()
+    Image.new("RGB", (400, 300), "white").save(buf, "PNG")
+    png = buf.getvalue()
+
+    r1 = client.post("/api/recognize", data={"doc_type": "auto"},
+                     files=[("files", ("T20261110_通知单.png", png, "image/png"))]).json()
+    r2 = client.post("/api/recognize", data={"doc_type": "auto"},
+                     files=[("files", ("20261201_专项计划.png", png, "image/png"))]).json()
+    assert r1["error"] is None and r1["data"]["doc_type"] == "notice"
+    assert r2["error"] is None and r2["data"]["doc_type"] == "plan" and r2["data"]["doc_no"] == "Z20261201"
+    assert "T20261110_通知单.png" in prompts[0] and "20261201_专项计划.png" in prompts[1]
+
+    d1 = client.post("/api/documents", json={"data": r1["data"], "files": r1["files"]}).json()
+    d2 = client.post("/api/documents", json={"data": r2["data"], "files": r2["files"]}).json()
+    assert d1["id"] != d2["id"] and d1["doc_type"] == "notice" and d2["doc_type"] == "plan"
+    client.delete(f"/api/documents/{d1['id']}")
+    client.delete(f"/api/documents/{d2['id']}")
