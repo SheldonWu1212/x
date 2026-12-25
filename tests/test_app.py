@@ -16,6 +16,7 @@ from app.main import app  # noqa: E402
 from app.schema import empty_document  # noqa: E402
 
 client = TestClient(app)
+DEL_HEADERS = {"X-Delete-Password": "1234"}
 
 NOTICE = empty_document("notice") | {
     "company": "一汽铸造有限公司无锡分公司", "form_code": "BG/D2-GD10-01",
@@ -63,7 +64,7 @@ def test_recognize_save_search_export(monkeypatch):
     xlsx = client.get("/api/export")
     assert xlsx.status_code == 200 and xlsx.content[:2] == b"PK"
 
-    assert client.delete(f"/api/documents/{rec['id']}").json()["ok"]
+    assert client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS).json()["ok"]
     assert client.get(f"/api/files/{rec['files'][0]['id']}").status_code == 404
 
 
@@ -113,10 +114,11 @@ def test_ledger_trial_date_and_tracking():
 
     rec = client.post("/api/documents", json={"data": plan | {"product": "P05"}}).json()
     rows = client.get("/api/ledger", params={"doc_type": "plan"}).json()
-    assert rows[0]["product"] == "P05" and rows[0]["trial_date"]
+    assert rows[0]["product"] == "P05" and rows[0]["trial_date"] and rows[0]["created_at"] == rec["created_at"]
     x = client.get("/api/ledger/export", params={"doc_type": "plan"})
     assert x.status_code == 200 and x.content[:2] == b"PK"
-    client.delete(f"/api/documents/{rec['id']}")
+    client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS)
+
 
 
 def test_plan_doc_no_prefix_z():
@@ -129,7 +131,8 @@ def test_plan_doc_no_prefix_z():
     rec = client.post("/api/documents", json={"data": empty_document("plan") | {"doc_no": "20261104"}}).json()
     assert rec["doc_no"] == "Z20261104" and rec["data"]["doc_no"] == "Z20261104"
     assert client.get("/api/check-no", params={"doc_no": "20261104", "doc_type": "plan"}).json()[0]["id"] == rec["id"]
-    client.delete(f"/api/documents/{rec['id']}")
+    client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS)
+
 
 
 def test_production_qty_column():
@@ -156,7 +159,8 @@ def test_old_record_without_new_field_exports():
     assert client.get("/api/ledger/export", params={"doc_type": "notice"}).status_code == 200
     rec = [d for d in client.get("/api/documents").json() if d["doc_no"] == "OLD1"][0]
     assert rec["data"]["production_qty"] == ""
-    client.delete(f"/api/documents/{rec['id']}")
+    client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS)
+
 
 
 def test_frontend_and_backend_versions_match():
@@ -178,7 +182,7 @@ def test_sort_by_doc_no():
     got = [d["doc_no"] for d in client.get("/api/documents", params={"q": "T", "sort": "no_asc"}).json() if d["doc_no"] in ("T3", "T10", "T2")]
     assert got == ["T2", "T3", "T10"]
     for i in ids:
-        client.delete(f"/api/documents/{i}")
+        client.delete(f"/api/documents/{i}", headers=DEL_HEADERS)
 
 
 def test_tracking_calendar_and_check():
@@ -203,7 +207,8 @@ def test_tracking_calendar_and_check():
     assert again["checked"] and again["note"] == "合格"
     # 取消点检
     assert not client.post("/api/tracking/check", json={"doc_id": rec["id"], "key": it["key"], "checked": False, "note": ""}).json()["checked"]
-    client.delete(f"/api/documents/{rec['id']}")
+    client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS)
+
 
 
 def test_upgrade_keeps_existing_data():
@@ -269,5 +274,139 @@ def test_batch_auto_recognize_independent_docs(monkeypatch):
     d1 = client.post("/api/documents", json={"data": r1["data"], "files": r1["files"]}).json()
     d2 = client.post("/api/documents", json={"data": r2["data"], "files": r2["files"]}).json()
     assert d1["id"] != d2["id"] and d1["doc_type"] == "notice" and d2["doc_type"] == "plan"
-    client.delete(f"/api/documents/{d1['id']}")
-    client.delete(f"/api/documents/{d2['id']}")
+    client.delete(f"/api/documents/{d1['id']}", headers=DEL_HEADERS)
+    client.delete(f"/api/documents/{d2['id']}", headers=DEL_HEADERS)
+
+
+def test_delete_requires_4_digit_password(monkeypatch):
+    monkeypatch.delenv("DELETE_PASSWORD", raising=False)
+    rec = client.post("/api/documents", json={"data": empty_document("notice") | {"doc_no": "DEL1", "title": "待删单据"}}).json()
+    doc_id = rec["id"]
+
+    # 未传密码、格式不对、密码错误均不能删除
+    assert client.delete(f"/api/documents/{doc_id}").status_code == 403
+    assert client.delete(f"/api/documents/{doc_id}", headers={"X-Delete-Password": "12"}).status_code == 400
+    assert client.delete(f"/api/documents/{doc_id}", headers={"X-Delete-Password": "abcd"}).status_code == 400
+    assert client.delete(f"/api/documents/{doc_id}", headers={"X-Delete-Password": "0000"}).status_code == 403
+    assert client.get(f"/api/documents/{doc_id}").status_code == 200
+
+    # 默认密码 1234 可正常删除
+    assert client.delete(f"/api/documents/{doc_id}", headers={"X-Delete-Password": "1234"}).json()["ok"]
+    assert client.get(f"/api/documents/{doc_id}").status_code == 404
+
+    # 自定义 DELETE_PASSWORD 生效
+    monkeypatch.setenv("DELETE_PASSWORD", "5678")
+    rec2 = client.post("/api/documents", json={"data": empty_document("notice") | {"doc_no": "DEL2", "title": "自定义密码单据"}}).json()
+    assert client.delete(f"/api/documents/{rec2['id']}", headers={"X-Delete-Password": "1234"}).status_code == 403
+    assert client.delete(f"/api/documents/{rec2['id']}", headers={"X-Delete-Password": "5678"}).json()["ok"]
+
+
+def test_image_auto_orient_and_manual_rotate(monkeypatch):
+    # 1. 上传带 EXIF 旋转标记的图片时自动摆正保存
+    img = Image.new("RGB", (200, 100), "white")
+    exif = img.getexif()
+    exif[0x0112] = 6  # 顺时针 90°
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", exif=exif)
+    uploaded = client.post("/api/files", files=[("files", ("exif.jpg", buf.getvalue(), "image/jpeg"))]).json()
+    saved_bytes = client.get(f"/api/files/{uploaded[0]['id']}").content
+    with Image.open(io.BytesIO(saved_bytes)) as opened:
+        assert opened.size == (100, 200)
+
+    # 2. 识别返回 image_rotations 时自动旋转原图，且不污染单据 data
+    payload = NOTICE | {"image_rotations": [90]}
+    def fake_create(**kwargs):
+        return SimpleNamespace(stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text=json.dumps(payload, ensure_ascii=False))])
+    messages = SimpleNamespace(create=fake_create)
+    fake_client = SimpleNamespace(messages=messages, beta=SimpleNamespace(messages=messages))
+    monkeypatch.setattr(extract.anthropic, "Anthropic", lambda **kw: fake_client)
+
+    buf2 = io.BytesIO()
+    Image.new("RGB", (120, 240), "white").save(buf2, "JPEG")
+    res = client.post("/api/recognize", data={"doc_type": "auto"},
+                      files=[("files", ("sideways.jpg", buf2.getvalue(), "image/jpeg"))]).json()
+    assert res["error"] is None
+    assert res["rotated"] == 1
+    assert "image_rotations" not in res["data"]
+    fid = res["files"][0]["id"]
+    with Image.open(io.BytesIO(client.get(f"/api/files/{fid}").content)) as opened:
+        assert opened.size == (240, 120)
+
+    # 3. 手动旋转接口
+    assert client.post(f"/api/files/{fid}/rotate", json={"degrees": 45}).status_code == 400
+    assert client.post(f"/api/files/{fid}/rotate", json={"degrees": 90}).json()["ok"]
+    with Image.open(io.BytesIO(client.get(f"/api/files/{fid}").content)) as opened:
+        assert opened.size == (120, 240)
+
+
+def test_department_feedbacks_fixed_and_exported():
+    import openpyxl
+    from app.schema import FEEDBACK_DEPTS
+
+    tpl = client.get("/api/template?doc_type=plan").json()
+    assert [r["dept"] for r in tpl["feedbacks"]] == list(FEEDBACK_DEPTS)
+
+    doc = empty_document("plan") | {
+        "doc_no": "FB01",
+        "title": "流转反馈测试",
+        "feedbacks": [
+            {"dept": "砂芯车间", "content": "已按新工艺制芯 1 箱，烘干 120min", "person": "刘爱慧", "date": "2026-12-25"},
+            {"dept": "不存在的部门", "content": "应被忽略", "person": "", "date": ""},
+        ],
+    }
+    rec = client.post("/api/documents", json={"data": doc}).json()
+    fbs = rec["data"]["feedbacks"]
+    assert [r["dept"] for r in fbs] == list(FEEDBACK_DEPTS)
+    sx = next(r for r in fbs if r["dept"] == "砂芯车间")
+    assert sx["content"] == "已按新工艺制芯 1 箱，烘干 120min" and sx["person"] == "刘爱慧" and sx["date"] == "2026-12-25"
+
+    xlsx = client.get("/api/export")
+    wb = openpyxl.load_workbook(io.BytesIO(xlsx.content))
+    assert "流转信息反馈" in wb.sheetnames
+    rows = list(wb["流转信息反馈"].iter_rows(values_only=True))
+    assert any(r[4] == "砂芯车间" and "制芯 1 箱" in (r[5] or "") for r in rows[1:])
+
+    client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS)
+
+
+def test_merge_same_doc_no_pages():
+    buf = io.BytesIO()
+    Image.new("RGB", (200, 120), "white").save(buf, "PNG")
+    png = buf.getvalue()
+    f1 = client.post("/api/files", files=[("files", ("p1.png", png, "image/png"))]).json()
+    f2 = client.post("/api/files", files=[("files", ("p2.png", png, "image/png"))]).json()
+
+    page1 = empty_document("plan") | {
+        "doc_no": "20261216",
+        "title": "三一壳体试制专项计划",
+        "product": "SLM005177315H",
+        "steps": [
+            {"seq": "1", "phase": "制芯", "content": "制芯工作", "dept": "砂芯车间", "start": "2026-12-22", "end": "2026-12-22", "note": ""},
+        ],
+        "remarks": "第一页备注",
+    }
+    page2 = empty_document("plan") | {
+        "doc_no": "Z20261216",
+        "title": "三一壳体试制专项计划",
+        "purpose": "验证缩松改进方案",
+        "steps": [
+            {"seq": "1", "phase": "制芯", "content": "制芯工作", "dept": "砂芯车间", "start": "2026-12-22", "end": "2026-12-22", "note": ""},
+            {"seq": "2", "phase": "清理", "content": "送检解剖", "dept": "清理车间", "start": "2026-12-24", "end": "2026-12-24", "note": ""},
+        ],
+        "remarks": "第二页补充说明",
+    }
+
+    rec = client.post("/api/documents", json={"data": page1, "files": f1}).json()
+    merged = client.post(f"/api/documents/{rec['id']}/merge", json={"data": page2, "files": f2}).json()
+
+    assert merged["id"] == rec["id"]
+    assert merged["doc_no"] == "Z20261216"
+    assert merged["data"]["purpose"] == "验证缩松改进方案"
+    assert len(merged["data"]["steps"]) == 2
+    assert [s["seq"] for s in merged["data"]["steps"]] == ["1", "2"]
+    assert "第一页备注" in merged["data"]["remarks"] and "第二页补充说明" in merged["data"]["remarks"]
+    assert len(merged["files"]) == 2
+    assert [f["name"] for f in merged["files"]] == ["p1.png", "p2.png"]
+
+    client.delete(f"/api/documents/{rec['id']}", headers=DEL_HEADERS)

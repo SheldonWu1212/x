@@ -1,6 +1,6 @@
 const { createApp } = Vue;
 
-const APP_VERSION = '1.7.0'; // 与 app/__init__.py 的 VERSION 保持一致
+const APP_VERSION = '1.12.0'; // 与 app/__init__.py 的 VERSION 保持一致
 const TYPE_NAMES = { notice: '通知单', plan: '专项计划' };
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|bmp)$/i;
 
@@ -68,7 +68,8 @@ createApp({
       doc: null,
       files: [],
       activeFile: 0,
-      zoom: false,
+      fileVersions: {},
+      imgPreview: { open: false, scale: 1, rotate: 0, nw: 0, nh: 0, bw: 0, bh: 0, saving: false },
       dragOver: false,
       recognizing: false,
       pending: [],
@@ -85,6 +86,7 @@ createApp({
       batchActive: 0,
       batchSeq: 0,
       printDoc: null,
+      deleteModal: { open: false, doc: null, password: '', error: '', submitting: false },
       toast: '',
       cols: {
         changes: [
@@ -163,14 +165,46 @@ createApp({
     calUndated() { return this.calItems.filter(i => !i.date); },
     selectedItems() { return this.calItems.filter(i => i.date === this.cal.selected); },
     currentFile() { return this.files[this.activeFile] || null; },
+    imageFiles() { return this.files.filter(f => this.isImage(f)); },
+    imageFileIndex() { return this.currentFile ? this.imageFiles.indexOf(this.currentFile) : -1; },
+    imgPreviewMetrics() {
+      const { scale, rotate, nw, nh, bw, bh } = this.imgPreview;
+      if (!nw || !nh || !bw || !bh) return null;
+      const deg = ((rotate % 360) + 360) % 360;
+      const swapped = deg === 90 || deg === 270;
+      const fit = Math.min(bw / (swapped ? nh : nw), bh / (swapped ? nw : nh));
+      const eff = fit * scale;
+      const rw = Math.round(nw * eff);
+      const rh = Math.round(nh * eff);
+      return { rw, rh, boxW: swapped ? rh : rw, boxH: swapped ? rw : rh };
+    },
+    imgStageStyle() {
+      const m = this.imgPreviewMetrics;
+      return m ? { width: m.boxW + 'px', height: m.boxH + 'px' } : {};
+    },
+    imgPreviewStyle() {
+      const m = this.imgPreviewMetrics;
+      if (!m) return { transform: `rotate(${this.imgPreview.rotate}deg)` };
+      return {
+        width: m.rw + 'px',
+        height: m.rh + 'px',
+        position: 'absolute',
+        left: '50%',
+        top: '50%',
+        maxWidth: 'none',
+        maxHeight: 'none',
+        transform: `translate(-50%, -50%) rotate(${this.imgPreview.rotate}deg)`,
+      };
+    },
     batchRunning() { return this.batchItems.some(i => i.status === 'queued' || i.status === 'recognizing'); },
     batchReadyCount() { return this.batchItems.filter(i => i.status === 'ready' || i.status === 'duplicate').length; },
     batchStats() {
-      const s = { total: this.batchItems.length, queued: 0, recognizing: 0, saved: 0, pending: 0, error: 0 };
+      const s = { total: this.batchItems.length, queued: 0, recognizing: 0, saved: 0, merged: 0, pending: 0, error: 0 };
       for (const it of this.batchItems) {
         if (it.status === 'queued') s.queued++;
         else if (it.status === 'recognizing') s.recognizing++;
         else if (it.status === 'saved') s.saved++;
+        else if (it.status === 'merged') s.merged++;
         else if (it.status === 'ready' || it.status === 'duplicate') s.pending++;
         else if (it.status === 'error') s.error++;
       }
@@ -190,6 +224,8 @@ createApp({
       const s = localStorage.getItem('sort'); if (s) this.filters.sort = s;
     } catch (e) { /* 忽略 */ }
     window.addEventListener('hashchange', this.route);
+    window.addEventListener('keydown', this.onKeydown);
+    window.addEventListener('resize', this.measurePreviewBody);
     window.addEventListener('beforeunload', e => {
       if ((this.view === 'edit' && this.dirty()) || (this.view === 'batch' && (this.batchRunning || this.batchReadyCount > 0))) {
         e.preventDefault(); e.returnValue = '';
@@ -199,6 +235,15 @@ createApp({
   },
   methods: {
     typeName(t) { return TYPE_NAMES[t] || t; },
+    isNew(createdAt) {
+      if (!createdAt) return false;
+      const t = new Date(createdAt.replace(' ', 'T')).getTime();
+      if (isNaN(t)) return false;
+      const diff = Date.now() - t;
+      return diff >= -300000 && diff < 24 * 3600 * 1000;
+    },
+    autosize(e) { const t = e.target || e; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; },
+    autosizeRef(el) { if (el) requestAnimationFrame(() => this.autosize(el)); },
     notify(text) { this.toast = text; clearTimeout(this._t); this._t = setTimeout(() => (this.toast = ''), 2500); },
     summary(d) {
       if (d.changes.length) return d.changes.map(c => `${c.parameter} ${c.before || '—'}→${c.after}`).join('；');
@@ -207,7 +252,11 @@ createApp({
     isImage(f) { return IMAGE_RE.test(f.name) || IMAGE_RE.test(f.id); },
     isPdf(f) { return /\.pdf$/i.test(f.id); },
     fileUrl(f, download) {
-      return `/api/files/${f.id}` + (download ? `?download=1&name=${encodeURIComponent(f.name)}` : '');
+      const p = new URLSearchParams();
+      if (download) { p.set('download', '1'); p.set('name', f.name); }
+      if (this.fileVersions[f.id]) p.set('v', this.fileVersions[f.id]);
+      const qs = p.toString();
+      return `/api/files/${f.id}` + (qs ? `?${qs}` : '');
     },
 
     // ---------- 路由 ----------
@@ -250,7 +299,8 @@ createApp({
     async loadCalendar() {
       const p = new URLSearchParams();
       if (this.cal.type) p.set('doc_type', this.cal.type);
-      try { this.cal.items = await api('/api/tracking?' + p); } catch (e) { this.notify('加载失败：' + e.message); }
+      try { this.cal.items = await api('/api/tracking?' + p); return true; }
+      catch (e) { this.notify('加载失败：' + e.message); return false; }
     },
     shiftMonth(n) {
       const [y, m] = this.cal.month.split('-').map(Number);
@@ -277,18 +327,127 @@ createApp({
       try {
         if (this.listTab === 'all') this.docs = await api('/api/documents?' + p);
         else { p.set('doc_type', this.listTab); this.ledgerRows = await api('/api/ledger?' + p); }
-      } catch (e) { this.notify('加载失败：' + e.message); }
+        return true;
+      } catch (e) { this.notify('加载失败：' + e.message); return false; }
     },
-    async removeDoc(d) {
-      if (!confirm(`确定删除“${d.title || d.doc_no}”？原件附件也会一并删除。`)) return;
-      await api('/api/documents/' + d.id, { method: 'DELETE' });
-      this.notify('已删除');
-      this.load();
+    async refresh() {
+      if (await this.load()) this.notify('已刷新');
+    },
+    removeDoc(d) {
+      this.deleteModal = { open: true, doc: d, password: '', error: '', submitting: false };
+      this.$nextTick(() => this.$refs.deletePwdInput && this.$refs.deletePwdInput.focus());
+    },
+    closeDeleteModal() {
+      if (this.deleteModal.submitting) return;
+      this.deleteModal.open = false;
+    },
+    onDeletePwdInput(e) {
+      const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+      this.deleteModal.password = digits;
+      if (e.target.value !== digits) e.target.value = digits;
+      if (this.deleteModal.error) this.deleteModal.error = '';
+    },
+    async confirmDelete() {
+      const m = this.deleteModal;
+      if (!m.open || !m.doc || m.submitting) return;
+      if (!/^\d{4}$/.test(m.password)) {
+        m.error = '请输入 4 位数字密码';
+        return;
+      }
+      m.submitting = true;
+      m.error = '';
+      try {
+        await api('/api/documents/' + m.doc.id, {
+          method: 'DELETE',
+          headers: { 'X-Delete-Password': m.password },
+        });
+        m.open = false;
+        this.notify('已删除');
+        this.load();
+      } catch (e) {
+        m.error = e.message || '删除失败';
+        m.password = '';
+        this.$nextTick(() => this.$refs.deletePwdInput && this.$refs.deletePwdInput.focus());
+      } finally {
+        m.submitting = false;
+      }
     },
 
     // ---------- 编辑 ----------
     resetEditor() {
-      this.files = []; this.activeFile = 0; this.duplicates = []; this.message = null; this.zoom = false;
+      this.files = []; this.activeFile = 0; this.duplicates = []; this.message = null;
+      this.imgPreview = { open: false, scale: 1, rotate: 0, nw: 0, nh: 0, bw: 0, bh: 0, saving: false };
+    },
+    selectFile(i) {
+      this.activeFile = i;
+      const f = this.files[i];
+      if (f && this.isImage(f)) {
+        this.$nextTick(() => {
+          const el = document.getElementById('preview-img-' + f.id);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    },
+    openImagePreview(file) {
+      const target = file && file.id ? file : this.currentFile;
+      if (!target || !this.isImage(target)) return;
+      const idx = this.files.indexOf(target);
+      if (idx >= 0) this.activeFile = idx;
+      this.imgPreview = { open: true, scale: 1, rotate: 0, nw: 0, nh: 0, bw: 0, bh: 0, saving: false };
+      this.$nextTick(() => this.measurePreviewBody());
+    },
+    closeImagePreview() { this.imgPreview.open = false; },
+    resetImagePreview() { this.imgPreview.scale = 1; },
+    rotateImagePreview(deg) { this.imgPreview.rotate = (this.imgPreview.rotate + deg) % 360; },
+    async saveImageRotation() {
+      const f = this.currentFile;
+      const deg = ((this.imgPreview.rotate % 360) + 360) % 360;
+      if (!f || deg === 0 || this.imgPreview.saving) return;
+      this.imgPreview.saving = true;
+      try {
+        await api(`/api/files/${f.id}/rotate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ degrees: deg }),
+        });
+        this.fileVersions = { ...this.fileVersions, [f.id]: Date.now() };
+        this.imgPreview = { ...this.imgPreview, rotate: 0, scale: 1, nw: 0, nh: 0, saving: false };
+        this.notify('已保存图片方向');
+      } catch (e) {
+        this.imgPreview.saving = false;
+        this.notify('保存方向失败：' + e.message);
+      }
+    },
+    measurePreviewBody() {
+      if (!this.imgPreview.open || !this.$refs.imgModalBody) return;
+      const el = this.$refs.imgModalBody;
+      this.imgPreview.bw = Math.max(100, el.clientWidth - 24);
+      this.imgPreview.bh = Math.max(100, el.clientHeight - 24);
+    },
+    onPreviewImgLoad(e) {
+      this.imgPreview.nw = e.target.naturalWidth || 0;
+      this.imgPreview.nh = e.target.naturalHeight || 0;
+      this.measurePreviewBody();
+    },
+    zoomImagePreview(delta) {
+      const next = Math.round((this.imgPreview.scale + delta) * 100) / 100;
+      this.imgPreview.scale = Math.min(3, Math.max(0.5, next));
+    },
+    stepImagePreview(delta) {
+      const imgs = this.imageFiles;
+      if (imgs.length < 2) return;
+      const idx = (this.imageFileIndex + delta + imgs.length) % imgs.length;
+      this.activeFile = this.files.indexOf(imgs[idx]);
+      this.imgPreview = { ...this.imgPreview, scale: 1, rotate: 0, nw: 0, nh: 0 };
+    },
+    onKeydown(e) {
+      if (this.imgPreview.open) {
+        if (e.key === 'Escape') this.closeImagePreview();
+        else if (e.key === 'ArrowLeft') this.stepImagePreview(-1);
+        else if (e.key === 'ArrowRight') this.stepImagePreview(1);
+      } else if (this.deleteModal.open && e.key === 'Escape') {
+        this.closeDeleteModal();
+      }
     },
     async startNew() {
       this.resetEditor();
@@ -350,7 +509,8 @@ createApp({
         }
         this.mergeResult(res.data);
         this.duplicates = res.duplicates.filter(d => d.id !== this.editingId);
-        this.message = { kind: 'ok', text: '识别完成，请对照左侧原件逐项核对后保存。' };
+        const rotTip = res.rotated ? `（已自动摆正 ${res.rotated} 张图片方向）` : '';
+        this.message = { kind: 'ok', text: `识别完成${rotTip}，请对照左侧原件逐项核对后保存。` };
       } catch (e) {
         this.message = { kind: 'error', text: '识别失败：' + e.message };
       } finally {
@@ -358,14 +518,36 @@ createApp({
         this.pending = [];
       }
     },
-    mergeResult(data) {
-      if (this.recogOverwrite) { this.doc = data; return; }
-      // 只填充当前为空的字段，避免覆盖已人工修改的内容
-      for (const [k, v] of Object.entries(data)) {
-        const cur = this.doc[k];
-        if (Array.isArray(cur)) { if (!cur.length) this.doc[k] = v; else if (k === 'uncertain') cur.push(...v); }
-        else if (!cur && v) this.doc[k] = v;
+    mergeDocDataClient(base, extra) {
+      // 前端合并同一单据多页（补齐空字段、追加不重复明细行）
+      for (const [k, v] of Object.entries(extra)) {
+        if (k === 'feedbacks' || k === 'doc_type') continue;
+        const cur = base[k];
+        if (Array.isArray(cur)) {
+          if (!cur.length) base[k] = v;
+          else if (k === 'uncertain') {
+            const seen = new Set(cur.map(x => String(x).trim()));
+            for (const x of v) if (String(x).trim() && !seen.has(String(x).trim())) { cur.push(x); seen.add(String(x).trim()); }
+          } else {
+            const seen = new Set(cur.map(r => JSON.stringify(r)));
+            for (const r of v) { const s = JSON.stringify(r); if (!seen.has(s)) { cur.push(r); seen.add(s); } }
+          }
+        } else if (!cur && v) {
+          base[k] = v;
+        } else if ((k === 'remarks' || k === 'requirement') && cur && v && !cur.includes(v)) {
+          base[k] = cur + '\n' + v;
+        }
       }
+    },
+    mergeResult(data) {
+      const keepFeedbacks = this.doc && this.doc.feedbacks && this.doc.feedbacks.some(f => f.content || f.person || f.date)
+        ? this.doc.feedbacks : null;
+      if (this.recogOverwrite) {
+        this.doc = data;
+        if (keepFeedbacks) this.doc.feedbacks = keepFeedbacks;
+        return;
+      }
+      this.mergeDocDataClient(this.doc, data);
     },
     // 专项计划编号默认加前缀 Z（与服务端 format_doc_no 规则一致）
     fmtNo() {
@@ -382,7 +564,6 @@ createApp({
     },
     async save() {
       if (!this.doc.doc_no.trim() && !this.doc.title.trim()) { this.message = { kind: 'error', text: '编号和名称至少填写一项' }; return; }
-      if (this.doc.uncertain.length && !confirm(`还有 ${this.doc.uncertain.length} 项识别不确定的内容未核对，确定保存？`)) return;
       this.saving = true;
       try {
         const body = JSON.stringify({ data: this.doc, files: this.files });
@@ -401,7 +582,13 @@ createApp({
 
     // ---------- 批量录入 ----------
     batchStatusLabel(s) {
-      return { queued: '排队中', recognizing: '识别中…', ready: '待保存', duplicate: '编号重复', saved: '已保存', error: '失败' }[s] || s;
+      return { queued: '排队中', recognizing: '识别中…', ready: '待保存', duplicate: '编号重复', saved: '已保存', merged: '已合并', error: '失败' }[s] || s;
+    },
+    normDocNo(data) { return ((data && data.doc_no) || '').trim().toUpperCase(); },
+    runBatchCommit(fn) {
+      // 串行执行保存/合并，避免并发识别同一编号多页时产生竞态重复建单
+      this._batchCommitChain = (this._batchCommitChain || Promise.resolve()).then(fn, fn);
+      return this._batchCommitChain;
     },
     onBatchPick(e) { this.enqueueBatch([...e.target.files]); e.target.value = ''; },
     onBatchDrop(e) { this.batchDragOver = false; this.enqueueBatch([...e.dataTransfer.files]); },
@@ -423,6 +610,7 @@ createApp({
           files: [],
           duplicates: [],
           error: '',
+          mergedNote: '',
           docId: null,
           saving: false,
         });
@@ -440,6 +628,7 @@ createApp({
     async processBatchItem(it) {
       it.status = 'recognizing';
       it.error = '';
+      it.mergedNote = '';
       this.batchActive++;
       try {
         const fd = new FormData();
@@ -454,23 +643,73 @@ createApp({
         }
         it.data = res.data;
         it.duplicates = res.duplicates || [];
-        const hasKey = (it.data.doc_no || '').trim() || (it.data.title || '').trim();
-        if (it.duplicates.length) {
-          it.status = 'duplicate';
-        } else if (!hasKey) {
-          it.status = 'ready';
-          it.error = '未识别到编号和名称，请补充后保存';
-        } else if (this.batchAutoSave) {
-          await this.saveBatchItem(it, true);
-        } else {
-          it.status = 'ready';
-        }
+        await this.runBatchCommit(() => this.finalizeBatchItem(it));
       } catch (e) {
         it.status = 'error';
         it.error = e.message;
       } finally {
         this.batchActive--;
         this.runBatchQueue();
+      }
+    },
+    async finalizeBatchItem(it) {
+      const no = this.normDocNo(it.data);
+      // 1. 若当前批次中已有同编号单据，直接合并为同一份单据
+      if (no) {
+        const peer = this.batchItems.find(other =>
+          other !== it && other.data && this.normDocNo(other.data) === no &&
+          (other.status === 'saved' || other.status === 'ready' || other.status === 'duplicate'));
+        if (peer) {
+          if (peer.status === 'saved' && peer.docId) {
+            await this.mergeBatchIntoExisting(it, peer.docId, `同编号已自动合并至 ${peer.data.doc_no}`);
+            return;
+          }
+          // 同批次尚未保存：直接把本页内容和原件合并到首条待保存项
+          this.mergeDocDataClient(peer.data, it.data);
+          const ids = new Set(peer.files.map(f => f.id));
+          for (const f of it.files) if (!ids.has(f.id)) peer.files.push(f);
+          peer.name = `${peer.name}、${it.name}`;
+          peer.mergedNote = `已合并 ${peer.files.length} 页原件`;
+          const idx = this.batchItems.indexOf(it);
+          if (idx >= 0) this.batchItems.splice(idx, 1);
+          return;
+        }
+      }
+      // 2. 否则按独立单据处理（若数据库此前已存在同编号，仍暂停待确认，并支持一键合并到已有）
+      const hasKey = no || (it.data.title || '').trim();
+      if (it.duplicates.length) {
+        it.status = 'duplicate';
+      } else if (!hasKey) {
+        it.status = 'ready';
+        it.error = '未识别到编号和名称，请补充后保存';
+      } else if (this.batchAutoSave) {
+        await this.saveBatchItem(it, true);
+      } else {
+        it.status = 'ready';
+      }
+    },
+    async mergeBatchIntoExisting(it, docId, note = '') {
+      if (!it.data || it.saving) return false;
+      it.saving = true;
+      it.error = '';
+      try {
+        const rec = await api(`/api/documents/${docId}/merge`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ data: it.data, files: it.files }),
+        });
+        it.docId = rec.id;
+        it.data = rec.data;
+        it.duplicates = [];
+        it.status = 'merged';
+        it.mergedNote = note || `已合并至 ${rec.doc_no || ('#' + rec.id)}（共 ${rec.files.length} 页原件）`;
+        if (!note) this.notify(`已合并至：${rec.doc_no || rec.title}`);
+        return true;
+      } catch (e) {
+        it.error = '合并失败：' + e.message;
+        return false;
+      } finally {
+        it.saving = false;
       }
     },
     onBatchTypeChange(it) {
@@ -492,9 +731,14 @@ createApp({
     },
     async saveBatchItem(it, silent = false) {
       if (!it.data || it.saving) return false;
-      if (!(it.data.doc_no || '').trim() && !(it.data.title || '').trim()) {
+      const no = this.normDocNo(it.data);
+      if (!no && !(it.data.title || '').trim()) {
         it.error = '编号和名称至少填写一项';
         return false;
+      }
+      if (no && it.status !== 'duplicate') {
+        const peer = this.batchItems.find(o => o !== it && o.status === 'saved' && o.docId && this.normDocNo(o.data) === no);
+        if (peer) return this.mergeBatchIntoExisting(it, peer.docId, `同编号已自动合并至 ${peer.data.doc_no}`);
       }
       it.saving = true;
       it.error = '';
@@ -540,7 +784,7 @@ createApp({
       if (idx >= 0) this.batchItems.splice(idx, 1);
     },
     clearBatchSaved() {
-      this.batchItems = this.batchItems.filter(i => i.status !== 'saved');
+      this.batchItems = this.batchItems.filter(i => i.status !== 'saved' && i.status !== 'merged');
     },
   },
 }).mount('#app');

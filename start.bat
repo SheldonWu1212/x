@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title 通知单与专项计划录入平台
+title 技术通知平台
 
 where python >nul 2>nul
 if errorlevel 1 (

@@ -1,22 +1,27 @@
 import io
 import os
+import re
+import secrets
 import uuid
 from datetime import datetime
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import VERSION, db, ledger
-from .extract import RecognitionError, UploadedFile, api_configured, provider, provider_model, recognize
-from .schema import DOC_TYPES, empty_document, format_doc_no, normalize
+from .extract import (
+    IMAGE_EXT, RecognitionError, UploadedFile, api_configured,
+    fix_exif_orientation, provider, provider_model, recognize_with_rotations, rotate_image_file,
+)
+from .schema import DOC_TYPES, empty_document, format_doc_no, merge_documents, normalize
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
-app = FastAPI(title="通知单与专项计划录入平台")
+app = FastAPI(title="技术通知平台")
 
 
 @app.middleware("http")
@@ -58,43 +63,65 @@ def template(doc_type: str = "notice"):
     return empty_document(doc_type)
 
 
+def _save_upload(f: UploadFile) -> tuple[dict, UploadedFile]:
+    content = f.file.read()
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(400, f"{f.filename} 超过 30MB")
+    ext = os.path.splitext(f.filename or "")[1].lower()
+    content = fix_exif_orientation(content, ext)
+    file_id = uuid.uuid4().hex + ext
+    with open(os.path.join(db.UPLOAD_DIR, file_id), "wb") as out:
+        out.write(content)
+    return {"id": file_id, "name": f.filename}, UploadedFile(f.filename or file_id, content)
+
+
 @app.post("/api/recognize")
 def api_recognize(files: list[UploadFile] = File(...), doc_type: str = Form("auto")):
     saved, uploads = [], []
     for f in files:
-        content = f.file.read()
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(400, f"{f.filename} 超过 30MB")
-        ext = os.path.splitext(f.filename or "")[1].lower()
-        file_id = uuid.uuid4().hex + ext
-        with open(os.path.join(db.UPLOAD_DIR, file_id), "wb") as out:
-            out.write(content)
-        saved.append({"id": file_id, "name": f.filename})
-        uploads.append(UploadedFile(f.filename or file_id, content))
+        meta, up = _save_upload(f)
+        saved.append(meta)
+        uploads.append(up)
 
+    rotated = 0
     try:
-        data = recognize(uploads, doc_type)
+        data, rotations = recognize_with_rotations(uploads, doc_type)
         error = None
+        image_files = [m for m in saved if os.path.splitext(m["id"])[1].lower() in IMAGE_EXT]
+        for meta, deg in zip(image_files, rotations):
+            if deg in (90, 180, 270) and rotate_image_file(os.path.join(db.UPLOAD_DIR, meta["id"]), deg):
+                rotated += 1
     except RecognitionError as e:
         data = empty_document(doc_type if doc_type in DOC_TYPES else "notice")
         error = str(e)
     duplicates = [{"id": d["id"], "title": d["title"]} for d in db.find_by_no(data["doc_no"])]
-    return {"data": data, "files": saved, "error": error, "duplicates": duplicates}
+    return {"data": data, "files": saved, "error": error, "duplicates": duplicates, "rotated": rotated}
 
 
 @app.post("/api/files")
 def upload_files(files: list[UploadFile] = File(...)):
     """仅上传附件（手工录入时附原件）。"""
-    saved = []
-    for f in files:
-        content = f.file.read()
-        if len(content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(400, f"{f.filename} 超过 30MB")
-        file_id = uuid.uuid4().hex + os.path.splitext(f.filename or "")[1].lower()
-        with open(os.path.join(db.UPLOAD_DIR, file_id), "wb") as out:
-            out.write(content)
-        saved.append({"id": file_id, "name": f.filename})
-    return saved
+    return [_save_upload(f)[0] for f in files]
+
+
+class RotateIn(BaseModel):
+    degrees: int
+
+
+@app.post("/api/files/{file_id}/rotate")
+def rotate_file(file_id: str, body: RotateIn):
+    if os.path.basename(file_id) != file_id:
+        raise HTTPException(404)
+    path = os.path.join(db.UPLOAD_DIR, file_id)
+    if not os.path.exists(path):
+        raise HTTPException(404, "文件不存在")
+    if os.path.splitext(file_id)[1].lower() not in IMAGE_EXT:
+        raise HTTPException(400, "该文件不是图片")
+    if body.degrees % 360 not in (90, 180, 270):
+        raise HTTPException(400, "旋转角度须为 90 / 180 / 270")
+    if not rotate_image_file(path, body.degrees):
+        raise HTTPException(400, "不支持旋转该图片格式")
+    return {"ok": True}
 
 
 @app.get("/api/files/{file_id}")
@@ -104,9 +131,10 @@ def get_file(file_id: str, download: bool = False, name: str = ""):
     path = os.path.join(db.UPLOAD_DIR, file_id)
     if not os.path.exists(path):
         raise HTTPException(404, "文件不存在")
+    headers = {"Cache-Control": "no-cache"}
     if download:
-        return FileResponse(path, filename=name or file_id)
-    return FileResponse(path)
+        return FileResponse(path, filename=name or file_id, headers=headers)
+    return FileResponse(path, headers=headers)
 
 
 @app.get("/api/documents")
@@ -144,8 +172,31 @@ def update_document(doc_id: int, body: DocumentIn):
     return doc
 
 
+@app.post("/api/documents/{doc_id}/merge")
+def merge_document(doc_id: int, body: DocumentIn):
+    """将同编号多页的识别数据与原件合并到已有单据。"""
+    existing = db.get(doc_id)
+    if not existing:
+        raise HTTPException(404, "记录不存在")
+    merged_data = merge_documents(existing["data"], body.data)
+    existing_ids = {f["id"] for f in existing["files"]}
+    merged_files = list(existing["files"]) + [f for f in _clean_files(body.files) if f["id"] not in existing_ids]
+    return db.update(doc_id, merged_data, merged_files)
+
+
+def _delete_password() -> str:
+    return (os.environ.get("DELETE_PASSWORD") or "1234").strip() or "1234"
+
+
 @app.delete("/api/documents/{doc_id}")
-def delete_document(doc_id: int):
+def delete_document(doc_id: int, x_delete_password: str = Header(default="")):
+    pwd = x_delete_password.strip()
+    if not pwd:
+        raise HTTPException(403, "请输入 4 位数字删除密码")
+    if not re.fullmatch(r"\d{4}", pwd):
+        raise HTTPException(400, "删除密码须为 4 位数字")
+    if not secrets.compare_digest(pwd, _delete_password()):
+        raise HTTPException(403, "删除密码错误")
     doc = db.delete(doc_id)
     if not doc:
         raise HTTPException(404, "记录不存在")
@@ -176,6 +227,7 @@ def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
                  "发放部门", "经办/编制", "校对", "审核", "备注", "录入时间"],
         "变更明细": ["类型", "编号", "名称", "日期", "产品", "变更项", "变更前", "变更后", "数量/范围"],
         "工作计划": ["类型", "编号", "名称", "日期", "序号", "计划内容", "具体工作", "负责部门", "开始时间", "完成时间", "说明"],
+        "流转信息反馈": ["类型", "编号", "名称", "日期", "部门", "信息记录反馈", "填写人", "反馈日期"],
         "风险识别": ["编号", "名称", "分类", "变化点", "严重程度", "临时预防措施"],
         "评审会签": ["编号", "名称", "部门", "签字人"],
     }
@@ -200,6 +252,9 @@ def export(q: str = "", doc_type: str = "", date_from: str = "", date_to: str = 
             ws_map["变更明细"].append(head + [r["product"], r["parameter"], r["before"], r["after"], r["quantity"]])
         for r in d["steps"]:
             ws_map["工作计划"].append(head + [r["seq"], r["phase"], r["content"], r["dept"], r["start"], r["end"], r["note"]])
+        for r in d["feedbacks"]:
+            if r["content"].strip() or r["person"].strip() or r["date"].strip():
+                ws_map["流转信息反馈"].append(head + [r["dept"], r["content"], r["person"], r["date"]])
         for r in d["risks"]:
             ws_map["风险识别"].append([d["doc_no"], d["title"], r["category"], r["change"], r["severity"], r["measure"]])
         for r in d["signoffs"]:

@@ -1,4 +1,4 @@
-# 通知单 · 专项计划 录入平台
+# 技术通知平台
 
 铸造企业工艺技术室的单据录入平台：上传通知单 / 专项计划的扫描件、照片、PDF、Word、Excel，
 调用大模型识别成结构化数据，对照原件核对后保存，可检索、导出清单、打印。用户为中文使用者，界面、提示、提交说明一律用中文。
@@ -7,7 +7,7 @@
 
 - 用户在自己的 Windows 电脑上部署（后期迁到服务器）。安装：`setup.bat`；打开：桌面图标（`launch.vbs`，后台 pythonw 运行 `serve.py`）；停止：`stop.bat`；更新：`update.bat`（从 GitHub 下载本分支最新代码覆盖并重启）；带窗口排错：`start.bat`。
 - 改了 Python 代码后要重启平台才生效：`stop.bat` 后再双击桌面图标。只改 `app/static/` 下的前端文件，浏览器刷新即可。
-- 配置在 `.env`（已在 .gitignore，绝不提交）：`DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY`、`RECOGNIZER`、`PORT`、`DATA_DIR`。
+- 配置在 `.env`（已在 .gitignore，绝不提交）：`DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY`、`RECOGNIZER`、`PORT`、`DATA_DIR`、`DELETE_PASSWORD`（删除单据的 4 位数字密码，默认 `1234`）。
 - 数据在 `data/`（`records.db` + `uploads/` + `server.log`），升级、迁移时保留，不要删除。
 - 测试：`python -m pytest tests -q`（不调用真实识别服务）。
 

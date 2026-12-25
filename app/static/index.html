@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>通知单与专项计划录入平台</title>
+<title>技术通知平台</title>
 <link rel="icon" href="favicon.ico">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="app" v-cloak>
   <header class="topbar no-print">
-    <div class="brand" @click="goList">通知单 · 专项计划 录入平台</div>
+    <div class="brand" @click="goList">技术通知平台</div>
     <div class="status" :class="{ok: status.recognition}">
       {{ status.recognition ? '自动识别：' + (status.provider === 'deepseek' ? 'DeepSeek' : 'Claude') : '未配置识别服务，仅可手工录入' }}
       <span class="ver">v{{ appVersion }}</span>
@@ -51,6 +51,7 @@
         <span class="spacer"></span>
         <span class="cal-stat">本月 {{ calStats.total }} 项 · 已点检 <b class="ok">{{ calStats.done }}</b> · 未点检 <b>{{ calStats.total - calStats.done }}</b>
           <template v-if="calOverdue.length"> · 逾期 <b class="bad">{{ calOverdue.length }}</b></template></span>
+        <button class="success btn-eq" @click="refresh">刷新</button>
       </div>
       <p class="hint">跟踪项来自各单据“清理”“检验”环节（通知单取清理车间、质保室/质量室的事项）；日期取该项的完成时间，其次开始时间，都没有时按试验日期。勾选即点检，再点一次可取消。</p>
 
@@ -103,8 +104,9 @@
       <button @click="load">查询</button>
       <a class="btn" :href="exportUrl">{{ listTab === 'all' ? '导出 Excel' : '导出' + typeName(listTab) + '清单' }}</a>
       <span class="spacer"></span>
-      <button class="primary" @click="openBatch">批量录入</button>
-      <button class="primary" @click="newDoc">＋ 新建录入</button>
+      <button class="success btn-eq" @click="refresh">刷新</button>
+      <button class="primary btn-eq" @click="openBatch">＋ 批量录入</button>
+      <button class="primary btn-eq" @click="newDoc">＋ 新建录入</button>
     </div>
 
     <template v-if="listTab === 'notice' || listTab === 'plan'">
@@ -114,7 +116,10 @@
         <tbody>
           <tr v-for="(r, i) in ledgerRows" :key="r.id" @click="openDoc(r.id)">
             <td>{{ i + 1 }}</td>
-            <td class="mono nowrap">{{ r.doc_no }}</td>
+            <td class="mono nowrap">
+              <div>{{ r.doc_no }}</div>
+              <span v-if="isNew(r.created_at)" class="new-badge" :title="'导入时间：' + r.created_at">NEW!</span>
+            </td>
             <td>{{ r.title }}</td>
             <td>{{ r.product }}</td>
             <td class="nowrap">{{ r.production_qty || '—' }}</td>
@@ -132,7 +137,10 @@
       <tbody>
         <tr v-for="d in docs" :key="d.id" @click="openDoc(d.id)">
           <td><span class="tag" :class="d.doc_type">{{ typeName(d.doc_type) }}</span></td>
-          <td class="mono nowrap">{{ d.doc_no }}</td>
+          <td class="mono nowrap">
+            <div>{{ d.doc_no }}</div>
+            <span v-if="isNew(d.created_at)" class="new-badge" :title="'导入时间：' + d.created_at">NEW!</span>
+          </td>
           <td>{{ d.title }}</td>
           <td class="mono nowrap">{{ d.date }}</td>
           <td>{{ d.product }}</td>
@@ -153,9 +161,9 @@
     <div class="toolbar">
       <button @click="goList">← 返回列表</button>
       <strong>批量录入</strong>
-      <label class="chk"><input type="checkbox" v-model="batchAutoSave"> 识别后自动保存为独立单据（编号重复时暂停待确认）</label>
+      <label class="chk"><input type="checkbox" v-model="batchAutoSave"> 识别后自动保存（同编号多页自动合并为一份单据；与库中已有编号重复时暂停待确认）</label>
       <span class="spacer"></span>
-      <button v-if="batchStats.saved" :disabled="batchRunning" @click="clearBatchSaved">清空已保存</button>
+      <button v-if="batchStats.saved || batchStats.merged" :disabled="batchRunning" @click="clearBatchSaved">清空已保存</button>
       <button v-if="batchReadyCount" class="primary" :disabled="batchSavingAll" @click="saveAllBatch">
         {{ batchSavingAll ? '保存中…' : '一键保存全部 (' + batchReadyCount + ')' }}
       </button>
@@ -172,13 +180,14 @@
              accept="image/*,.pdf,.docx,.xlsx,.xlsm,.txt" @change="onBatchPick">
       <div class="drop-title">拖入 / 点击选择多个文件 / Ctrl+V 粘贴</div>
       <div>扫描件、手机照片、PDF、Word(.docx)、Excel(.xlsx)</div>
-      <small>每个文件将自动判断为“通知单”或“专项计划”，并保存为一份独立单据（同一份单据有多页请使用“新建录入”）</small>
+      <small>每个文件将自动判断为“通知单”或“专项计划”；同一批上传中编号相同的多页会自动合并为一份单据</small>
     </div>
 
     <div v-if="batchItems.length" class="batch-bar">
       <span>共 <b>{{ batchStats.total }}</b> 个文件</span>
       <span v-if="batchStats.recognizing || batchStats.queued">· 进行中 <b>{{ batchStats.recognizing }}</b> / 排队 <b>{{ batchStats.queued }}</b></span>
       <span>· 已保存 <b class="ok">{{ batchStats.saved }}</b></span>
+      <span v-if="batchStats.merged">· 已合并 <b class="ok">{{ batchStats.merged }}</b></span>
       <span v-if="batchStats.pending">· 待确认 <b class="warn">{{ batchStats.pending }}</b></span>
       <span v-if="batchStats.error">· 失败 <b class="bad">{{ batchStats.error }}</b></span>
     </div>
@@ -204,7 +213,7 @@
           </td>
           <td class="nowrap">
             <template v-if="it.data">
-              <span v-if="it.status === 'saved'" class="tag" :class="it.data.doc_type">{{ typeName(it.data.doc_type) }}</span>
+              <span v-if="it.status === 'saved' || it.status === 'merged'" class="tag" :class="it.data.doc_type">{{ typeName(it.data.doc_type) }}</span>
               <select v-else v-model="it.data.doc_type" @change="onBatchTypeChange(it)" class="batch-type">
                 <option value="notice">通知单</option>
                 <option value="plan">专项计划</option>
@@ -214,14 +223,14 @@
           </td>
           <td class="mono">
             <template v-if="it.data">
-              <span v-if="it.status === 'saved'">{{ it.data.doc_no || '—' }}</span>
+              <span v-if="it.status === 'saved' || it.status === 'merged'">{{ it.data.doc_no || '—' }}</span>
               <input v-else v-model="it.data.doc_no" class="mono batch-in" placeholder="编号" @blur="checkBatchNo(it)">
             </template>
             <span v-else class="muted">—</span>
           </td>
           <td>
             <template v-if="it.data">
-              <span v-if="it.status === 'saved'">{{ it.data.title || '—' }}</span>
+              <span v-if="it.status === 'saved' || it.status === 'merged'">{{ it.data.title || '—' }}</span>
               <input v-else v-model="it.data.title" class="batch-in" placeholder="名称">
             </template>
             <span v-else class="muted">—</span>
@@ -229,6 +238,7 @@
           <td class="mono nowrap">{{ it.data ? (it.data.date || '—') : '—' }}</td>
           <td class="batch-hint">
             <div v-if="it.error" class="bad">{{ it.error }}</div>
+            <div v-if="it.mergedNote" class="ok">{{ it.mergedNote }}</div>
             <div v-if="it.duplicates.length" class="warn">
               编号已存在：
               <a v-for="d in it.duplicates" :key="d.id" href="#" @click.prevent="openDoc(d.id)">{{ d.title || ('#' + d.id) }}</a>
@@ -238,12 +248,13 @@
             </div>
           </td>
           <td class="actions nowrap">
-            <template v-if="it.status === 'saved'">
+            <template v-if="it.status === 'saved' || it.status === 'merged'">
               <button class="link" @click="openDoc(it.docId)">编辑</button>
               <button class="link" @click="viewDoc(it.docId)">查看</button>
             </template>
             <template v-else-if="it.status === 'ready' || it.status === 'duplicate'">
-              <button class="link" :disabled="it.saving" @click="saveBatchItem(it)">{{ it.saving ? '保存中…' : (it.status === 'duplicate' ? '仍要保存' : '保存') }}</button>
+              <button v-if="it.status === 'duplicate' && it.duplicates.length" class="link" :disabled="it.saving" @click="mergeBatchIntoExisting(it, it.duplicates[0].id)">合并到已有</button>
+              <button class="link" :disabled="it.saving" @click="saveBatchItem(it)">{{ it.saving ? '保存中…' : (it.status === 'duplicate' ? '另存为新单' : '保存') }}</button>
               <button class="link danger" @click="removeBatchItem(it)">移除</button>
             </template>
             <template v-else-if="it.status === 'error'">
@@ -304,12 +315,17 @@
         <div v-if="!status.recognition" class="note warn">服务器未配置识别服务，上传的文件只作为原件附件保存，请对照原件手工录入。</div>
 
         <div v-if="files.length" class="file-tabs">
-          <button v-for="(f, i) in files" :key="f.id" :class="{on: i === activeFile}" @click="activeFile = i">
+          <button v-for="(f, i) in files" :key="f.id" :class="{on: i === activeFile}" @click="selectFile(i)">
             {{ f.name }}<span class="x" @click.stop="files.splice(i, 1); activeFile = 0">×</span>
           </button>
         </div>
-        <div v-if="currentFile" class="preview">
-          <img v-if="isImage(currentFile)" :src="fileUrl(currentFile)" @click="zoom = !zoom" :class="{zoom}">
+        <div v-if="currentFile" class="preview" :class="{'preview-stack': isImage(currentFile)}">
+          <template v-if="isImage(currentFile)">
+            <div v-for="(f, idx) in imageFiles" :key="f.id" :id="'preview-img-' + f.id" class="preview-page">
+              <div v-if="imageFiles.length > 1" class="preview-page-bar">第 {{ idx + 1 }} 页 · {{ f.name }}</div>
+              <img :src="fileUrl(f)" @click="openImagePreview(f)" title="点击弹窗预览完整图片">
+            </div>
+          </template>
           <iframe v-else-if="isPdf(currentFile)" :src="fileUrl(currentFile)"></iframe>
           <div v-else class="nopreview">该格式不支持在线预览，<a :href="fileUrl(currentFile, true)">下载原件</a></div>
         </div>
@@ -323,10 +339,30 @@
           <a v-for="d in duplicates" :key="d.id" href="#" @click.prevent="openDoc(d.id)">{{ d.title || ('#' + d.id) }}</a>
           ，请确认是否重复录入。
         </div>
-        <div v-if="doc.uncertain.length" class="note warn">
-          <b>以下内容识别不确定，请对照原件核对：</b>
-          <ul><li v-for="(u, i) in doc.uncertain" :key="i">{{ u }} <button class="link" @click="doc.uncertain.splice(i,1)">已核对</button></li></ul>
-        </div>
+
+        <fieldset class="feedback-box">
+          <legend>流转信息反馈</legend>
+          <table class="rt fb-table">
+            <thead>
+              <tr>
+                <th style="width: 120px">部门</th>
+                <th>信息记录反馈</th>
+                <th style="width: 96px">填写人</th>
+                <th style="width: 132px">日期</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="fb in doc.feedbacks" :key="fb.dept">
+                <td class="fb-dept" data-label="部门">{{ fb.dept }}</td>
+                <td data-label="信息记录反馈">
+                  <textarea v-model="fb.content" rows="1" @input="autosize" :ref="autosizeRef"></textarea>
+                </td>
+                <td data-label="填写人"><input v-model="fb.person" class="fb-in"></td>
+                <td data-label="日期"><input v-model="fb.date" type="date" class="fb-in mono fb-date" :class="{empty: !fb.date}"></td>
+              </tr>
+            </tbody>
+          </table>
+        </fieldset>
 
         <fieldset>
           <legend>基本信息</legend>
@@ -357,26 +393,10 @@
           <row-table :rows="doc.steps" :cols="doc.doc_type === 'plan' ? cols.planSteps : cols.noticeSteps"></row-table>
         </fieldset>
 
-        <fieldset v-if="doc.doc_type === 'plan' || doc.risks.length">
-          <legend>风险识别</legend>
-          <row-table :rows="doc.risks" :cols="cols.risks"></row-table>
-        </fieldset>
-
-        <fieldset>
-          <legend>{{ doc.doc_type === 'plan' ? '会签' : '评审部门 / 评审人' }}</legend>
-          <row-table :rows="doc.signoffs" :cols="cols.signoffs"></row-table>
-        </fieldset>
-
-        <fieldset>
-          <legend>签发</legend>
-          <div class="grid">
-            <label v-if="doc.doc_type === 'notice'">发放部门<input v-model="doc.issuing_dept"></label>
-            <label>{{ doc.doc_type === 'plan' ? '编制 / 工艺员' : '经办' }}<input v-model="doc.author"></label>
-            <label v-if="doc.doc_type === 'plan'">校对<input v-model="doc.checker"></label>
-            <label>审核<input v-model="doc.approver"></label>
-            <label class="wide">{{ doc.doc_type === 'plan' ? '评审意见 / 备注' : '备注' }}<textarea v-model="doc.remarks" rows="2"></textarea></label>
-          </div>
-        </fieldset>
+        <div v-if="doc.uncertain.length" class="note warn">
+          <b>以下内容识别不确定，请对照原件核对：</b>
+          <ul><li v-for="(u, i) in doc.uncertain" :key="i">{{ u }} <button class="link" @click="doc.uncertain.splice(i,1)">已核对</button></li></ul>
+        </div>
       </section>
     </div>
   </main>
@@ -417,6 +437,15 @@
         </table>
       </template>
 
+      <template v-if="printDoc.data.feedbacks && printDoc.data.feedbacks.some(r => r.content || r.person || r.date)">
+        <h2>流转信息反馈</h2>
+        <table class="grid-t"><tr><th>部门</th><th>信息记录反馈</th><th>填写人</th><th>日期</th></tr>
+          <tr v-for="(r, i) in printDoc.data.feedbacks.filter(x => x.content || x.person || x.date)" :key="i">
+            <td class="nowrap">{{ r.dept }}</td><td class="pre">{{ r.content }}</td><td class="nowrap">{{ r.person }}</td><td class="mono">{{ r.date }}</td>
+          </tr>
+        </table>
+      </template>
+
       <template v-if="printDoc.data.risks.length">
         <h2>风险识别</h2>
         <table class="grid-t"><tr><th>分类</th><th>有无新增变化点</th><th>严重程度</th><th>临时预防措施</th></tr>
@@ -438,6 +467,66 @@
       </div>
     </article>
   </main>
+
+  <!-- ============ 删除确认弹窗 ============ -->
+  <div v-if="deleteModal.open" class="modal-mask no-print" @click.self="closeDeleteModal" @keydown.esc="closeDeleteModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+      <h3 id="delete-modal-title">确认删除单据</h3>
+      <p class="modal-desc">
+        确定要删除
+        <span v-if="deleteModal.doc" class="tag" :class="deleteModal.doc.doc_type">{{ typeName(deleteModal.doc.doc_type) }}</span>
+        <b>{{ deleteModal.doc && (deleteModal.doc.doc_no || deleteModal.doc.title) }}</b>
+        <template v-if="deleteModal.doc && deleteModal.doc.doc_no && deleteModal.doc.title">（{{ deleteModal.doc.title }}）</template>？
+      </p>
+      <p class="modal-warn">删除后不可恢复，关联的原件附件与点检记录也会一并删除。</p>
+      <label class="modal-field">
+        请输入 4 位数字删除密码
+        <input ref="deletePwdInput" type="password" inputmode="numeric" maxlength="4" autocomplete="off"
+               class="mono modal-pwd" placeholder="••••"
+               :value="deleteModal.password"
+               @input="onDeletePwdInput"
+               @keyup.enter="confirmDelete">
+      </label>
+      <div v-if="deleteModal.error" class="note error modal-err">{{ deleteModal.error }}</div>
+      <div class="modal-actions">
+        <button :disabled="deleteModal.submitting" @click="closeDeleteModal">取消</button>
+        <button class="danger-btn" :disabled="deleteModal.submitting || deleteModal.password.length !== 4" @click="confirmDelete">
+          {{ deleteModal.submitting ? '删除中…' : '确认删除' }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 图片预览弹窗 ============ -->
+  <div v-if="imgPreview.open && currentFile && isImage(currentFile)" class="modal-mask img-modal-mask no-print" @click.self="closeImagePreview">
+    <div class="img-modal" role="dialog" aria-modal="true" :aria-label="currentFile.name">
+      <div class="img-modal-head">
+        <span class="img-modal-title" :title="currentFile.name">{{ currentFile.name }}</span>
+        <div class="img-modal-tools">
+          <template v-if="imageFiles.length > 1">
+            <button @click="stepImagePreview(-1)">‹ 上一张</button>
+            <span class="img-modal-idx">{{ imageFileIndex + 1 }} / {{ imageFiles.length }}</span>
+            <button @click="stepImagePreview(1)">下一张 ›</button>
+          </template>
+          <button @click="rotateImagePreview(-90)" title="逆时针旋转 90°">↺ 左转</button>
+          <button @click="rotateImagePreview(90)" title="顺时针旋转 90°">↻ 右转</button>
+          <button v-if="imgPreview.rotate % 360 !== 0" class="success" :disabled="imgPreview.saving" @click="saveImageRotation">
+            {{ imgPreview.saving ? '保存中…' : '保存方向' }}
+          </button>
+          <button @click="zoomImagePreview(-0.25)" :disabled="imgPreview.scale <= 0.5" title="缩小">－</button>
+          <button @click="resetImagePreview" title="适应窗口">{{ imgPreview.scale === 1 ? '适应窗口' : Math.round(imgPreview.scale * 100) + '%' }}</button>
+          <button @click="zoomImagePreview(0.25)" :disabled="imgPreview.scale >= 3" title="放大">＋</button>
+          <a class="btn" :href="fileUrl(currentFile)" target="_blank">新标签打开</a>
+          <button class="primary" @click="closeImagePreview">关闭</button>
+        </div>
+      </div>
+      <div ref="imgModalBody" class="img-modal-body" :class="{zoomed: imgPreview.scale > 1}">
+        <div class="img-stage" :style="imgStageStyle">
+          <img :src="fileUrl(currentFile)" :style="imgPreviewStyle" @load="onPreviewImgLoad">
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div v-if="toast" class="toast">{{ toast }}</div>
 </div>

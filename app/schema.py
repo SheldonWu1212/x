@@ -6,6 +6,16 @@
 
 DOC_TYPES = {"notice": "通知单", "plan": "专项计划"}
 
+FEEDBACK_DEPTS = (
+    "精益智能制造室",
+    "砂芯车间",
+    "造型车间",
+    "清理车间",
+    "质量保证室",
+    "采购室",
+    "市场营销室",
+)
+
 _str = {"type": "string"}
 
 
@@ -48,6 +58,13 @@ SIGNOFF_ROW = _obj({
     "person": _str,      # 签字人（无法辨认写“已签字”，空白写“”）
 })
 
+FEEDBACK_ROW = _obj({
+    "dept": _str,        # 反馈部门（固定 7 个）
+    "content": _str,     # 追溯流转实际信息
+    "person": _str,      # 填写人
+    "date": _str,        # 反馈日期 YYYY-MM-DD
+})
+
 DOCUMENT_SCHEMA = _obj({
     "doc_type": {"type": "string", "enum": list(DOC_TYPES.keys())},
     "company": _str,         # 一汽铸造有限公司无锡分公司
@@ -69,9 +86,29 @@ DOCUMENT_SCHEMA = _obj({
     "steps": {"type": "array", "items": STEP_ROW},
     "risks": {"type": "array", "items": RISK_ROW},
     "signoffs": {"type": "array", "items": SIGNOFF_ROW},
+    "feedbacks": {"type": "array", "items": FEEDBACK_ROW},
     "remarks": _str,         # 其他备注 / 评审意见
     "uncertain": {"type": "array", "items": _str},  # 识别不确定、需人工核对的字段说明
 })
+
+
+def _normalize_feedbacks(rows: list | None = None) -> list[dict]:
+    by_dept = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        dept = str(row.get("dept") or "").strip()
+        if dept:
+            by_dept[dept] = {
+                "dept": dept,
+                "content": str(row.get("content") or ""),
+                "person": str(row.get("person") or ""),
+                "date": str(row.get("date") or ""),
+            }
+    return [
+        by_dept.get(d, {"dept": d, "content": "", "person": "", "date": ""})
+        for d in FEEDBACK_DEPTS
+    ]
 
 
 def empty_document(doc_type: str = "notice") -> dict:
@@ -79,6 +116,7 @@ def empty_document(doc_type: str = "notice") -> dict:
     for key, spec in DOCUMENT_SCHEMA["properties"].items():
         doc[key] = [] if spec["type"] == "array" else ""
     doc["doc_type"] = doc_type if doc_type in DOC_TYPES else "notice"
+    doc["feedbacks"] = _normalize_feedbacks()
     return doc
 
 
@@ -86,6 +124,9 @@ def normalize(data: dict) -> dict:
     """补齐缺失字段并去掉多余字段，保证存储结构一致。"""
     base = empty_document(data.get("doc_type", "notice"))
     for key, spec in DOCUMENT_SCHEMA["properties"].items():
+        if key == "feedbacks":
+            base["feedbacks"] = _normalize_feedbacks(data.get("feedbacks"))
+            continue
         if key not in data or data[key] is None:
             continue
         if spec["type"] == "array":
@@ -119,3 +160,60 @@ def format_doc_no(doc_no: str, doc_type: str) -> str:
         else:
             doc_no = PLAN_NO_PREFIX + doc_no
     return doc_no
+
+
+def merge_documents(base: dict, extra: dict) -> dict:
+    """将同一单据的另一页识别结果合并到 base 中（补齐空字段、追加不重复明细行）。"""
+    a = normalize(base)
+    b = normalize(extra)
+    merged = {**a}
+
+    append_text_keys = {"remarks", "requirement"}
+    for key, spec in DOCUMENT_SCHEMA["properties"].items():
+        if key == "doc_type":
+            continue
+        if key == "feedbacks":
+            fb_map = {r["dept"]: r for r in b["feedbacks"]}
+            merged["feedbacks"] = [
+                r if (r["content"].strip() or r["person"].strip() or r["date"].strip())
+                else fb_map.get(r["dept"], r)
+                for r in a["feedbacks"]
+            ]
+            continue
+        if spec["type"] == "string":
+            va, vb = a[key].strip(), b[key].strip()
+            if not va and vb:
+                merged[key] = b[key]
+            elif key in append_text_keys and va and vb and vb not in va:
+                merged[key] = f"{va}\n{vb}"
+        elif spec["type"] == "array":
+            item_spec = spec["items"]
+            if item_spec["type"] == "string":
+                seen = {x.strip() for x in a[key]}
+                merged[key] = list(a[key]) + [x for x in b[key] if x.strip() and x.strip() not in seen]
+            elif key == "signoffs":
+                rows = [dict(r) for r in a[key]]
+                by_dept = {r["dept"].strip(): r for r in rows if r["dept"].strip()}
+                for r in b[key]:
+                    dept = r["dept"].strip()
+                    person = r["person"].strip()
+                    if dept and dept in by_dept:
+                        if not by_dept[dept]["person"].strip() and person:
+                            by_dept[dept]["person"] = r["person"]
+                    elif dept or person:
+                        rows.append(dict(r))
+                        if dept:
+                            by_dept[dept] = rows[-1]
+                merged[key] = rows
+            else:
+                cols = list(item_spec["properties"].keys())
+                sig = lambda row: tuple(row.get(c, "").strip() for c in cols)
+                seen = {sig(r) for r in a[key]}
+                rows = [dict(r) for r in a[key]]
+                for r in b[key]:
+                    s = sig(r)
+                    if any(s) and s not in seen:
+                        rows.append(dict(r))
+                        seen.add(s)
+                merged[key] = rows
+    return normalize(merged)

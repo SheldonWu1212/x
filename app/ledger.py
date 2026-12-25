@@ -90,6 +90,7 @@ def row(doc: dict) -> dict:
         "purpose": d["purpose"],
         "trial_date": trial_date(d),
         "tracking": format_tracking(tracking_steps(d)),
+        "created_at": doc.get("created_at", ""),
     }
 
 

@@ -8,16 +8,16 @@ $launch = '"' + (Join-Path $root 'launch.vbs') + '"'
 $icon = Join-Path $root 'app\static\favicon.ico'
 
 $desktop = [Environment]::GetFolderPath('Desktop')
-$lnk = $ws.CreateShortcut((Join-Path $desktop '通知单录入平台.lnk'))
+$lnk = $ws.CreateShortcut((Join-Path $desktop '技术通知平台.lnk'))
 $lnk.TargetPath = $wscript
 $lnk.Arguments = $launch
 $lnk.WorkingDirectory = $root
 $lnk.IconLocation = $icon
-$lnk.Description = '打开通知单与专项计划录入平台'
+$lnk.Description = '打开技术通知平台'
 $lnk.Save()
-Write-Host '已创建桌面图标：通知单录入平台'
+Write-Host '已创建桌面图标：技术通知平台'
 
-$startupLnk = Join-Path ([Environment]::GetFolderPath('Startup')) '通知单录入平台.lnk'
+$startupLnk = Join-Path ([Environment]::GetFolderPath('Startup')) '技术通知平台.lnk'
 if ($AutoStart) {
   $s = $ws.CreateShortcut($startupLnk)
   $s.TargetPath = $wscript

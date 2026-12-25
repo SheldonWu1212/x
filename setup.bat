@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title 安装 通知单与专项计划录入平台
+title 安装 技术通知平台
 
 where python >nul 2>nul
 if errorlevel 1 (
@@ -28,7 +28,7 @@ if errorlevel 2 (
 echo [3/3] 正在启动平台……
 wscript "%~dp0launch.vbs"
 echo.
-echo 安装完成！以后双击桌面上的“通知单录入平台”图标即可打开。
+echo 安装完成！以后双击桌面上的“技术通知平台”图标即可打开。
 echo 首次启动时如果 Windows 防火墙弹窗询问，请点“允许访问”。
 pause
 exit /b 0
